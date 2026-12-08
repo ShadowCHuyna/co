@@ -23,6 +23,9 @@ typedef struct coro {
     void* rec; // значение coro_resume_v() 
     void* send; // значение coro_yield_v() 
 
+    bool sleeping;
+    struct coro *prev;
+
     struct coro *next; // следующий элемент в очереди планировщика
 } coro_t;
 
@@ -160,46 +163,68 @@ void coro_exit(void) {
 typedef struct queue {
     coro_t *head;
     coro_t *tail;
+    size_t lenght;
 } queue_t;
-
-typedef struct sleeping {
-
-} sleeping_t;
 
 typedef struct coro_sched {
     size_t stack_size;
-    queue_t queue;
-    sleeping_t sleeping;
+    queue_t runing;
+    queue_t sleeping;
 } coro_sched_t;
 
 static void qpush(coro_sched_t* sched, coro_t* coro) {
     if (!sched || !coro) return;
 
     coro->next = nullptr;
-    if (sched->queue.tail)
-        sched->queue.tail->next = coro;
+    if (sched->runing.tail)
+        sched->runing.tail->next = coro;
     else
-        sched->queue.head = coro;
+        sched->runing.head = coro;
 
-    sched->queue.tail = coro;
+    sched->runing.tail = coro;
+
+    sched->runing.lenght++;
 }
 
 static coro_t* qpop(coro_sched_t* sched) {
-    if (!sched || !sched->queue.head) return nullptr;
+    if (!sched || !sched->runing.head) return nullptr;
 
-    coro_t* coro = sched->queue.head;
-    sched->queue.head = coro->next;
-    if (!sched->queue.head) sched->queue.tail = nullptr;
+    coro_t* coro = sched->runing.head;
+    sched->runing.head = coro->next;
+    if (!sched->runing.head) sched->runing.tail = nullptr;
     coro->next = nullptr;
+
+    sched->runing.lenght--;
     return coro;
 }
 
 static void sleeping_remove(coro_sched_t* sched, coro_t* coro) {
+    if (!sched || !coro) return;
+    if (coro->prev)
+        coro->prev->next = coro->next;
+    else
+        sched->sleeping.head = coro->next;
 
+    if (coro->next)
+        coro->next->prev = coro->prev;
+    else
+        sched->sleeping.tail = coro->prev;
+
+    coro->prev = coro->next = nullptr;
+
+    sched->sleeping.lenght--;
+}
+
+static coro_t* sleeping_pop(coro_sched_t* sched) {
+    coro_t *coro = sched->sleeping.head;
+    if (coro) sleeping_remove(sched, coro);
+    return coro;
 }
 
 coro_sched_t *coro_sched_new(size_t stack_size) {
-    coro_sched_t* sched = calloc(1, sizeof(*sched));
+    coro_sched_t* sched = calloc(1, sizeof(coro_sched_t));
+    sched->stack_size = stack_size ? stack_size : CORO_DEFAULT_STACK;
+    return sched;
 }
 
 void coro_sched_free(coro_sched_t *sched) {
@@ -237,5 +262,15 @@ void coro_wake_v(coro_sched_t* sched, coro_t *coro, void* value) {
 }
 
 void coro_sleep(coro_sched_t* sched, coro_t* coro) {
+    if (coro->sleeping) return;
+    coro->next = nullptr;
+    coro->prev = sched->sleeping.tail;
+    if (sched->sleeping.tail)
+        sched->sleeping.tail->next = coro;
+    else
+        sched->sleeping.head = coro;
+    sched->sleeping.tail = coro;
 
+    coro->sleeping = true;
+    sched->sleeping.lenght++;
 }
