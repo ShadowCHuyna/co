@@ -15,5 +15,7 @@ int main() {
         printf("generated out: %d\n", out);
     }
 
+    coro_free(coro);
+
     return 0;
 }

@@ -1,4 +1,5 @@
 #include "coro.h"
+#include <stddef.h>
 
 #define _GNU_SOURCE
 
@@ -76,7 +77,7 @@ fail:
     return NULL;
 }
 
-void coro_delete(coro_t *coro) {
+void coro_free(coro_t *coro) {
     if (!coro) return;
     if (coro_current == coro) {
         coro->del_pending = true;
@@ -151,4 +152,67 @@ void coro_exit(void) {
     coro->state = CORO_DEAD;
     coro_current = nullptr;
     swapcontext(&coro->ctx, &coro->parent);
+}
+
+
+typedef struct queue {
+
+} queue_t;
+
+typedef struct sleeping {
+
+} sleeping_t;
+
+typedef struct coro_sched {
+    size_t stack_size;
+    queue_t queue;
+    sleeping_t sleeping;
+} coro_sched_t;
+
+static void qpush(coro_sched_t* sched, coro_t* coro) {
+
+}
+
+static coro_t* qpop(coro_sched_t* sched) {
+
+}
+
+static coro_t* sleeping_pop(coro_sched_t* sched) {
+
+}
+
+void coro_sched_free(coro_sched_t *sched) {
+    coro_t* coro;
+    while ((coro = qpop(sched))) coro_free(coro);
+    while ((coro = sleeping_pop(sched))) coro_free(coro);
+}
+
+void coro_spawn(coro_sched_t *sched, coro_fn fn, void *arg) {
+    if (!sched) return;
+    if(sched->stack_size==0) sched->stack_size = CORO_DEFAULT_STACK;
+    coro_t *coro = coro_new(fn, arg, sched->stack_size);
+    if (!coro) return;
+
+    qpush(sched, coro);
+}
+
+void coro_sched_run(coro_sched_t *sched) {
+    if (!sched) return;
+    coro_t* coro;
+    while ((coro = qpop(sched))) {
+        if(coro_resume(coro)==CORO_OK) coro_free(coro);
+        else qpush(sched, coro);
+    }
+}
+
+void coro_wake(coro_sched_t* sched, coro_t *coro) {
+    coro_wake_v(sched, coro, nullptr);
+}
+
+void coro_wake_v(coro_sched_t* sched, coro_t *coro, void* value) {
+
+}
+
+void coro_sleep(coro_sched_t* sched, coro_t* coro) {
+
 }

@@ -24,7 +24,7 @@ typedef void (*coro_fn)(void *arg);
 
 coro_t *coro_new(coro_fn fn, void *arg, size_t stack_size);
 
-void coro_delete(coro_t *coro);
+void coro_free(coro_t *coro);
 
 coro_t* coro_self(void);
 
@@ -43,5 +43,21 @@ void coro_yield(void);
 void coro_yield_v(void* value);
 
 void coro_exit(void);
+
+typedef struct coro_sched coro_sched_t;
+
+coro_sched_t *coro_sched_new(size_t stack_size);
+
+void coro_sched_free(coro_sched_t *sched);
+
+void coro_spawn(coro_sched_t *sched, coro_fn fn, void *arg);
+
+void coro_sched_run(coro_sched_t *sched);
+
+void coro_wake(coro_sched_t* sched, coro_t *coro);
+
+void coro_wake_v(coro_sched_t* sched, coro_t *coro, void* value);
+
+void coro_sleep(coro_sched_t* sched, coro_t* coro);
 
 #endif
