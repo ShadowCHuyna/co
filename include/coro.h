@@ -42,6 +42,6 @@ void coro_yield(void);
 
 void coro_yield_v(void* value);
 
-CORO_RESUME_STATUS_t coro_exit(void);
+void coro_exit(void);
 
 #endif

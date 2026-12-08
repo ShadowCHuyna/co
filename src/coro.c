@@ -12,7 +12,6 @@ typedef struct coro {
     ucontext_t parent;    // контекст последнего вызывающего (перезаписывается при каждом возобновлении)
     char *map;            // mmap-база (guard-страница + стек)
     size_t map_size;
-    char *stack_top;
     size_t stack_size;
 
     coro_fn fn;
@@ -30,7 +29,7 @@ static void coro_trampoline(void *p) {
     coro_t *co = p;
     coro_current = co;
     co->fn(co->arg);
-    co->state = CORO_DEAD;
+    coro_exit();
 }
 
 static void coro_free_mem(coro_t *coro) {
@@ -60,13 +59,12 @@ coro_t *coro_new(coro_fn fn, void *arg, size_t stack_size) {
     coro->arg=arg;
     coro->map = base;
     coro->map_size = map_size;
-    coro->stack_top = base + CORO_GUARD_PAGE + stack_size;
     coro->stack_size = stack_size;
     coro->state = CORO_NEW;
 
     if (getcontext(&coro->ctx) == -1) goto fail;
 
-    coro->ctx.uc_stack.ss_sp = coro->stack_top;
+    coro->ctx.uc_stack.ss_sp = base + CORO_GUARD_PAGE;
     coro->ctx.uc_stack.ss_size = coro->stack_size;
     coro->ctx.uc_link = NULL; 
     makecontext(&coro->ctx, (void (*)(void))coro_trampoline, 1, coro);
@@ -105,7 +103,7 @@ void* coro_collect_yielded_value(const coro_t *coro) { return coro->send; }
 
 
 CORO_RESUME_STATUS_t coro_resume(coro_t *coro) {
-    coro_resume_v(coro, nullptr);
+    return coro_resume_v(coro, nullptr);
 }
 
 CORO_RESUME_STATUS_t coro_resume_v(coro_t *coro, void* value) {
@@ -144,7 +142,7 @@ void coro_yield_v(void* value) {
     if (swapcontext(&coro->ctx, &coro->parent) == -1) abort();
 }
 
-CORO_RESUME_STATUS_t coro_exit(void) {
+void coro_exit(void) {
     coro_t* coro = coro_current;
     if (coro == nullptr) {
         fprintf(stderr, "coro: coro_exit() call outside of coroutine\n");
