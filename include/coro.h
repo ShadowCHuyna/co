@@ -1,0 +1,47 @@
+#ifndef CORO_H_
+#define CORO_H_
+
+#include <stddef.h>
+
+#define CORO_DEFAULT_STACK (256u * 1024u)
+#define CORO_GUARD_PAGE    4096u
+
+typedef enum CORO_STATE {
+    CORO_NEW       = 0, // создана, ещё не запускалась 
+    CORO_RUNNING   = 1, // выполняется 
+    CORO_SUSPENDED = 2, // приостановлена в coro_yield() 
+    CORO_DEAD      = 3  // функция корутины завершилась 
+} CORO_STATE_t;
+
+typedef enum CORO_RESUME_STATUS {
+    CORO_OK     =  0, // корутина завершила свою функцию 
+    CORO_YIELDED = 1, // корутина вызвала coro_yield(); значение через coro_value()
+    CORO_ERROR  = -1  // ошибка
+} CORO_RESUME_STATUS_t;
+
+typedef struct coro coro_t;
+typedef void (*coro_fn)(void *arg);
+
+coro_t *coro_new(coro_fn fn, void *arg, size_t stack_size);
+
+void coro_delete(coro_t *coro);
+
+coro_t* coro_self(void);
+
+void* coro_collect_resumed_value();
+
+void* coro_collect_yielded_value(const coro_t *coro);
+
+CORO_STATE_t coro_state(const coro_t *coro);
+
+CORO_RESUME_STATUS_t coro_resume(coro_t *coro);
+
+CORO_RESUME_STATUS_t coro_resume_v(coro_t *coro, void* value);
+
+void coro_yield(void);
+
+void coro_yield_v(void* value);
+
+CORO_RESUME_STATUS_t coro_exit(void);
+
+#endif

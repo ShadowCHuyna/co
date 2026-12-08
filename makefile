@@ -87,7 +87,7 @@ $(BIN_DIR)/%$(EXE_EXT): $(EXAMPLES_DIR)/%.c $(STATIC_LIB) $(HEADERS)
 
 ifeq ($(strip $(EXAMPLE)),)
 example:
-	@echo "'make example <name>' || 'make example E=<name>'"
+	@echo "'make example E=<name>'"
 	@echo "examples: $(EXAMPLE_NAMES)"
 	@exit 1
 else
