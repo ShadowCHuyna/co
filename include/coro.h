@@ -3,9 +3,12 @@
 
 #include <stddef.h>
 
-#define CORO_DEFAULT_STACK (256u * 1024u)
-#define CORO_GUARD_PAGE    4096u
-
+#ifndef CORO_DEFAULT_STACK
+    #define CORO_DEFAULT_STACK (256u * 1024u)
+#endif
+#ifndef CORO_GUARD_PAGE
+    #define CORO_GUARD_PAGE    4096u
+#endif
 typedef enum CORO_STATE {
     CORO_NEW       = 0, // создана, ещё не запускалась 
     CORO_RUNNING   = 1, // выполняется 
@@ -28,9 +31,9 @@ void coro_free(coro_t *coro);
 
 coro_t* coro_self(void);
 
-void* coro_collect_resumed_value();
+void* coro_resumed_value();
 
-void* coro_collect_yielded_value(const coro_t *coro);
+void* coro_yielded_value(const coro_t *coro);
 
 CORO_STATE_t coro_state(const coro_t *coro);
 
@@ -54,10 +57,16 @@ void coro_spawn(coro_sched_t *sched, coro_fn fn, void *arg);
 
 void coro_sched_run(coro_sched_t *sched);
 
-void coro_wake(coro_sched_t* sched, coro_t *coro);
+void coro_wake(coro_t *coro);
 
-void coro_wake_v(coro_sched_t* sched, coro_t *coro, void* value);
+void coro_wake_v(coro_t *coro, void* value);
 
-void coro_sleep(coro_sched_t* sched, coro_t* coro);
+void coro_sleep(coro_t* coro);
+
+// asyncio
+
+#include <linux/io_uring.h>
+
+int coro_submit(struct io_uring_sqe sqe);
 
 #endif
