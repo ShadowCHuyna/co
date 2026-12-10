@@ -117,4 +117,25 @@ int async_recvmsg(int fd, struct msghdr *msg, unsigned flags);
 
 int async_shutdown(int fd, int how);
 
+typedef struct coro_mutex_waiter {
+    coro_t *coro;
+    struct coro_mutex_waiter *next;
+} coro_mutex_waiter_t;
+
+typedef struct coro_mutex {
+    coro_t *owner;
+    coro_mutex_waiter_t *waiters_head;
+    coro_mutex_waiter_t *waiters_tail;
+} coro_mutex_t;
+
+coro_mutex_t *coro_mutex_new(void);
+
+void coro_mutex_free(coro_mutex_t *m);
+
+int coro_mutex_lock(coro_mutex_t *m);
+
+int coro_mutex_unlock(coro_mutex_t *m);
+
+int coro_mutex_try_lock(coro_mutex_t *m);
+
 #endif

@@ -908,3 +908,54 @@ int async_shutdown(int fd, int how) {
     sqe.len = how;
     return coro_io_wait(sqe);
 }
+
+int coro_mutex_lock(coro_mutex_t *m) {
+    if (!m) return -EINVAL;
+    coro_t *self = coro_current;
+    if (!self) return -EINVAL;
+    if (m->owner == self) return -EDEADLK;
+    if (m->owner == NULL) {
+        m->owner = self;
+        return 0;
+    }
+
+    coro_mutex_waiter_t w = { .coro = self, .next = NULL };
+    if (m->waiters_tail)
+        m->waiters_tail->next = &w;
+    else
+        m->waiters_head = &w;
+    m->waiters_tail = &w;
+
+    coro_sleep(self);
+    return 0;
+}
+
+int coro_mutex_unlock(coro_mutex_t *m) {
+    if (!m) return -EINVAL;
+    coro_t *self = coro_current;
+    if (!self) return -EINVAL;
+    if (m->owner != self) return -EPERM;
+
+    if (m->waiters_head) {
+        coro_mutex_waiter_t *w = m->waiters_head;
+        m->waiters_head = w->next;
+        if (!m->waiters_head) m->waiters_tail = NULL;
+        m->owner = w->coro;
+        coro_wake(w->coro);
+    } else {
+        m->owner = NULL;
+    }
+    return 0;
+}
+
+int coro_mutex_try_lock(coro_mutex_t *m) {
+    if (!m) return -EINVAL;
+    coro_t *self = coro_current;
+    if (!self) return -EINVAL;
+    if (m->owner == self) return -EDEADLK;
+    if (m->owner == NULL) {
+        m->owner = self;
+        return 0;
+    }
+    return -EAGAIN;
+}
