@@ -56,7 +56,7 @@ coro_sched_t *coro_sched_new(size_t stack_size);
 
 void coro_sched_free(coro_sched_t *sched);
 
-int coro_spawn(coro_sched_t *sched, coro_fn fn, void *arg);
+coro_t *coro_spawn(coro_sched_t *sched, coro_fn fn, void *arg);
 
 void coro_sched_run(coro_sched_t *sched);
 
@@ -71,5 +71,13 @@ void coro_sleep(coro_t* coro);
 int async_read(int fd, void *buf, size_t nbytes);
 
 int async_write(int fd, const void *buf, size_t n);
+
+void coro_sched_stop(coro_sched_t *sched);
+
+int coro_join(coro_t *coro);
+
+int coro_join_all(coro_t **coros, size_t n);
+
+int coro_join_any(coro_t **coros, size_t n);
 
 #endif

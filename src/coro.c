@@ -25,8 +25,11 @@ typedef struct coro {
     struct coro *prev;
     struct coro *next;
 
-    off_t io_offset;   // io_uring
-    size_t inflight;   // незавершённые io_uring-запросы
+    off_t io_offset;
+    size_t inflight;
+
+    struct coro_waiter *waiters;
+    struct coro *dead_next;
 } coro_t;
 
 static __thread coro_t* coro_current = NULL;
@@ -38,6 +41,8 @@ static void coro_trampoline(coro_t *coro, coro_fn fn, void* arg) {
 }
 
 static void sleeping_remove(coro_sched_t* sched, coro_t* coro);
+static void coro_reap(coro_t *coro);
+static void coro_wake_joiners(coro_t *coro);
 
 static void coro_free_mem(coro_t *coro) {
     if (coro->sched && coro->sleeping)
@@ -123,7 +128,7 @@ CORO_RESUME_STATUS_t coro_resume_v(coro_t *coro, void* value) {
 
     if (coro->free_pending) {
         if (coro->inflight == 0)
-            coro_free_mem(coro);
+            coro_reap(coro);
         return CORO_OK;
     }
     return coro->state == CORO_DEAD ? CORO_OK : CORO_YIELDED;
@@ -151,6 +156,7 @@ void coro_exit(void) {
         abort();
     }
     coro->state = CORO_DEAD;
+    coro_wake_joiners(coro);
     coro_free(coro);
     coro_current = NULL;
     swapcontext(&coro->ctx, &coro->parent);
@@ -192,6 +198,8 @@ typedef struct coro_sched {
     size_t coro_count;
     size_t io_inflight;
     coro_t* io_loop;
+    bool stop;
+    coro_t* dead;
 } coro_sched_t;
 
 static void qpush(coro_sched_t* sched, coro_t* coro) {
@@ -246,11 +254,12 @@ coro_sched_t *coro_sched_new(size_t stack_size) {
         coro_sched_free(sched);
         return NULL;
     }
-    if(coro_spawn(sched, coro_io_uring_loop, NULL) != 0) {
+    coro_t* loop = coro_spawn(sched, coro_io_uring_loop, NULL);
+    if (!loop) {
         coro_sched_free(sched);
         return NULL;
     }
-    sched->io_loop = sched->runing.tail;
+    sched->io_loop = loop;
     sched->coro_count--;
     return sched;
 }
@@ -261,6 +270,11 @@ void coro_sched_free(coro_sched_t *sched) {
     coro_t* coro;
     while ((coro = qpop(sched))) coro_free_mem(coro);
     while ((coro = sleeping_pop(sched))) coro_free_mem(coro);
+    while (sched->dead) {
+        coro_t* dead = sched->dead;
+        sched->dead = dead->dead_next;
+        free(dead);
+    }
 
     io_uring_t* ring = &sched->io_uring;
     if (ring->ring_fd >= 0) close(ring->ring_fd);
@@ -272,22 +286,22 @@ void coro_sched_free(coro_sched_t *sched) {
     free(sched);
 }
 
-int coro_spawn(coro_sched_t *sched, coro_fn fn, void *arg) {
-    if (!sched) return -1;
+coro_t *coro_spawn(coro_sched_t *sched, coro_fn fn, void *arg) {
+    if (!sched) return NULL;
     coro_t *coro = coro_new(fn, arg, sched->stack_size);
-    if (!coro) return -1;
+    if (!coro) return NULL;
     coro->sched=sched;
 
     sched->coro_count++;
     qpush(sched, coro);
 
-    return 0;
+    return coro;
 }
 
 void coro_sched_run(coro_sched_t *sched) {
     if (!sched) return;
     coro_t* coro;
-    while ((coro = qpop(sched))) {
+    while (!sched->stop && (coro = qpop(sched))) {
         CORO_RESUME_STATUS_t status = coro_resume_v(coro, coro->recv);
 
         if (status == CORO_YIELDED) {
@@ -491,9 +505,7 @@ static void coro_io_uring_loop(void* arg) {
     coro_sched_t* sched = coro_current->sched;
     struct io_uring_cqe cqe = {0};
 
-    /* Пока есть живые пользовательские корутины или незавершённые
-     * запросы (например, корутина уже мертва, но её CQE ещё не пришёл). */
-    while (sched->coro_count || sched->io_inflight) {
+    while (!sched->stop && (sched->coro_count || sched->io_inflight)) {
         while (read_from_cq(&cqe) == 0) {
             coro_t* coro = (coro_t*)cqe.user_data;
             if (!coro) continue;
@@ -502,10 +514,8 @@ static void coro_io_uring_loop(void* arg) {
             if (sched->io_inflight > 0) sched->io_inflight--;
 
             if (coro->state == CORO_DEAD) {
-                /* Корутина завершилась раньше, чем пришёл её последний CQE.
-                 * Теперь запросов нет — можно безопасно освободить. */
                 if (coro->free_pending && coro->inflight == 0)
-                    coro_free_mem(coro);
+                    coro_reap(coro);
                 continue;
             }
 
@@ -536,4 +546,113 @@ int async_write(int fd, const void *buf, size_t n) {
     struct io_uring_sqe sqe = {};
     coro_submit(sqe);
     coro_sleep(coro_current);
+}
+
+typedef struct coro_waiter {
+    coro_t *coro;
+    coro_t *target;
+    bool done;
+    struct coro_waiter *next;
+} coro_waiter_t;
+
+static void coro_reap(coro_t *coro) {
+    if (coro->sched && coro->sleeping)
+        sleeping_remove(coro->sched, coro);
+    if (coro->map) {
+        munmap(coro->map, coro->map_size);
+        coro->map = NULL;
+        coro->map_size = 0;
+    }
+    coro->dead_next = coro->sched->dead;
+    coro->sched->dead = coro;
+}
+
+static void coro_wake_joiners(coro_t *coro) {
+    coro_waiter_t *w = coro->waiters;
+    coro->waiters = NULL;
+    while (w) {
+        coro_waiter_t *next = w->next;
+        w->next = NULL;
+        w->done = true;
+        coro_wake(w->coro);
+        w = next;
+    }
+}
+
+void coro_sched_stop(coro_sched_t *sched) {
+    if (sched) sched->stop = true;
+}
+
+int coro_join(coro_t *target) {
+    if (!coro_current || !target || target == coro_current) return -EINVAL;
+    if (target->state == CORO_DEAD) return 0;
+
+    coro_waiter_t w = {
+        .coro = coro_current,
+        .target = target,
+        .done = false,
+        .next = target->waiters
+    };
+    target->waiters = &w;
+
+    coro_sleep(coro_current);
+    return 0;
+}
+
+int coro_join_all(coro_t **coros, size_t n) {
+    if (!coro_current || (!coros && n > 0)) return -EINVAL;
+    for (size_t i = 0; i < n; i++) {
+        int rc = coro_join(coros[i]);
+        if (rc < 0) return rc;
+    }
+    return 0;
+}
+
+int coro_join_any(coro_t **coros, size_t n) {
+    if (!coro_current || !coros || n == 0) return -EINVAL;
+
+    coro_waiter_t *nodes = calloc(n, sizeof(*nodes));
+    if (!nodes) return -ENOMEM;
+
+    int found = -1;
+    for (size_t i = 0; i < n; i++) {
+        nodes[i].coro = coro_current;
+        nodes[i].target = coros[i];
+        nodes[i].done = false;
+        nodes[i].next = NULL;
+
+        coro_t *t = coros[i];
+        if (!t || t == coro_current || t->state == CORO_DEAD) {
+            nodes[i].done = true;
+            if (found < 0) found = (int)i;
+            continue;
+        }
+        nodes[i].next = t->waiters;
+        t->waiters = &nodes[i];
+    }
+
+    if (found < 0) {
+        coro_sleep(coro_current);
+        for (size_t i = 0; i < n; i++) {
+            if (nodes[i].done) {
+                found = (int)i;
+                break;
+            }
+        }
+    }
+
+    for (size_t i = 0; i < n; i++) {
+        if (nodes[i].done || !nodes[i].target) continue;
+        coro_waiter_t **pp = &nodes[i].target->waiters;
+        while (*pp) {
+            if (*pp == &nodes[i]) {
+                *pp = nodes[i].next;
+                break;
+            }
+            pp = &(*pp)->next;
+        }
+    }
+
+    free(nodes);
+    return found;
 }
