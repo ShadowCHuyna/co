@@ -348,12 +348,14 @@ void coro_sleep(coro_t* coro) {
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
 #include <unistd.h>
 
 #include <linux/io_uring.h>
+#include <linux/time_types.h>
 
 #define io_uring_smp_store_release(p, v) \
     atomic_store_explicit((_Atomic typeof(*(p)) *)(p), (v), memory_order_release)
@@ -714,5 +716,191 @@ int async_fsync(int fd, unsigned flags) {
     sqe.opcode = IORING_OP_FSYNC;
     sqe.fd = fd;
     sqe.fsync_flags = flags;
+    return coro_io_wait(sqe);
+}
+
+static int coro_submit_untracked(struct io_uring_sqe sqe) {
+    io_uring_t* ring = &coro_current->sched->io_uring;
+
+    unsigned tail = *ring->sring_tail;
+    unsigned index = tail & *ring->sring_mask;
+
+    sqe.user_data = 0;
+    ring->sqes[index] = sqe;
+    ring->sring_array[index] = index;
+    tail++;
+
+    io_uring_smp_store_release(ring->sring_tail, tail);
+
+    int ret = io_uring_enter(ring->ring_fd, 1, 0, 0);
+    if (ret < 0) {
+        perror("io_uring_enter");
+        return -1;
+    }
+    return ret;
+}
+
+static int coro_submit_pair(struct io_uring_sqe a, struct io_uring_sqe b) {
+    io_uring_t* ring = &coro_current->sched->io_uring;
+
+    unsigned tail = *ring->sring_tail;
+    unsigned i0 = tail & *ring->sring_mask;
+    unsigned i1 = (tail + 1) & *ring->sring_mask;
+
+    ring->sqes[i0] = a;
+    ring->sqes[i1] = b;
+    ring->sring_array[i0] = i0;
+    ring->sring_array[i1] = i1;
+
+    io_uring_smp_store_release(ring->sring_tail, tail + 2);
+
+    int ret = io_uring_enter(ring->ring_fd, 2, 0, 0);
+    if (ret < 0) {
+        perror("io_uring_enter");
+        return -1;
+    }
+    return ret;
+}
+
+int async_sleep_ms(unsigned ms) {
+    struct __kernel_timespec ts = {
+        .tv_sec = (__s64)(ms / 1000),
+        .tv_nsec = (__s64)(ms % 1000) * 1000000
+    };
+    struct io_uring_sqe sqe = {};
+    sqe.opcode = IORING_OP_TIMEOUT;
+    sqe.fd = -1;
+    sqe.addr = (unsigned long)&ts;
+    sqe.len = 1;
+    int rc = coro_io_wait(sqe);
+    if (rc == -ETIME || rc == 0) return 0;
+    return rc;
+}
+
+int async_poll(int fd, unsigned events, int timeout_ms) {
+    struct io_uring_sqe poll = {};
+    poll.opcode = IORING_OP_POLL_ADD;
+    poll.fd = fd;
+    poll.poll32_events = events;
+
+    if (timeout_ms < 0)
+        return coro_io_wait(poll);
+
+    struct __kernel_timespec ts = {
+        .tv_sec = (__s64)(timeout_ms / 1000),
+        .tv_nsec = (__s64)(timeout_ms % 1000) * 1000000
+    };
+
+    poll.flags = IOSQE_IO_LINK;
+    poll.user_data = (__u64)coro_current;
+
+    struct io_uring_sqe timeout = {};
+    timeout.opcode = IORING_OP_LINK_TIMEOUT;
+    timeout.fd = -1;
+    timeout.addr = (unsigned long)&ts;
+    timeout.len = 1;
+
+    coro_current->inflight++;
+    coro_current->sched->io_inflight++;
+
+    int rc = coro_submit_pair(poll, timeout);
+    if (rc < 0) {
+        if (coro_current->inflight > 0) coro_current->inflight--;
+        if (coro_current->sched->io_inflight > 0) coro_current->sched->io_inflight--;
+        return rc;
+    }
+
+    coro_sleep(coro_current);
+    int res = (int)(intptr_t)coro_resumed_value();
+    if (res == -ECANCELED || res == -ETIME) return 0;
+    return res;
+}
+
+int async_cancel(coro_t *coro) {
+    if (!coro) return -EINVAL;
+    size_t n = coro->inflight;
+    for (size_t i = 0; i < n; i++) {
+        struct io_uring_sqe sqe = {};
+        sqe.opcode = IORING_OP_ASYNC_CANCEL;
+        sqe.fd = -1;
+        sqe.addr = (unsigned long)coro;
+        int rc = coro_submit_untracked(sqe);
+        if (rc < 0) return rc;
+    }
+    return 0;
+}
+
+int async_socket(int domain, int type, int protocol) {
+    struct io_uring_sqe sqe = {};
+    sqe.opcode = IORING_OP_SOCKET;
+    sqe.fd = domain;
+    sqe.off = (__u64)type;
+    sqe.len = protocol;
+    return coro_io_wait(sqe);
+}
+
+int async_accept(int fd, struct sockaddr *addr, socklen_t *addrlen) {
+    struct io_uring_sqe sqe = {};
+    sqe.opcode = IORING_OP_ACCEPT;
+    sqe.fd = fd;
+    sqe.addr = (unsigned long)addr;
+    sqe.off = (unsigned long)addrlen;
+    return coro_io_wait(sqe);
+}
+
+int async_connect(int fd, const struct sockaddr *addr, socklen_t addrlen) {
+    struct io_uring_sqe sqe = {};
+    sqe.opcode = IORING_OP_CONNECT;
+    sqe.fd = fd;
+    sqe.addr = (unsigned long)addr;
+    sqe.off = addrlen;
+    return coro_io_wait(sqe);
+}
+
+int async_send(int fd, const void *buf, size_t n, int flags) {
+    struct io_uring_sqe sqe = {};
+    sqe.opcode = IORING_OP_SEND;
+    sqe.fd = fd;
+    sqe.addr = (unsigned long)buf;
+    sqe.len = n;
+    sqe.msg_flags = flags;
+    return coro_io_wait(sqe);
+}
+
+int async_recv(int fd, void *buf, size_t n, int flags) {
+    struct io_uring_sqe sqe = {};
+    sqe.opcode = IORING_OP_RECV;
+    sqe.fd = fd;
+    sqe.addr = (unsigned long)buf;
+    sqe.len = n;
+    sqe.msg_flags = flags;
+    return coro_io_wait(sqe);
+}
+
+int async_sendmsg(int fd, const struct msghdr *msg, unsigned flags) {
+    struct io_uring_sqe sqe = {};
+    sqe.opcode = IORING_OP_SENDMSG;
+    sqe.fd = fd;
+    sqe.addr = (unsigned long)msg;
+    sqe.len = 1;
+    sqe.msg_flags = flags;
+    return coro_io_wait(sqe);
+}
+
+int async_recvmsg(int fd, struct msghdr *msg, unsigned flags) {
+    struct io_uring_sqe sqe = {};
+    sqe.opcode = IORING_OP_RECVMSG;
+    sqe.fd = fd;
+    sqe.addr = (unsigned long)msg;
+    sqe.len = 1;
+    sqe.msg_flags = flags;
+    return coro_io_wait(sqe);
+}
+
+int async_shutdown(int fd, int how) {
+    struct io_uring_sqe sqe = {};
+    sqe.opcode = IORING_OP_SHUTDOWN;
+    sqe.fd = fd;
+    sqe.len = how;
     return coro_io_wait(sqe);
 }

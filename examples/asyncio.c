@@ -16,7 +16,7 @@ void coro_1(char* file_pth) {
     if (r < 0) { perror("async_read coro_1"); close(fd); return; }
     buf[r] = 0;
     printf("coro_1\nr: %d\nbuf: %s\n", r, buf);
-    close(fd);
+    async_close(fd);
 }
 
 void coro_2(char* file_pth) {
@@ -29,7 +29,7 @@ void coro_2(char* file_pth) {
     if (r < 0) { perror("async_read coro_2"); close(fd); return; }
     buf[r] = 0;
     printf("coro_2\nr: %d\nbuf: %s\n", r, buf);
-    close(fd);
+    async_close(fd);
 }
 
 int main() {
