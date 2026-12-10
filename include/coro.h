@@ -2,6 +2,8 @@
 #define CORO_H_
 
 #include <stddef.h>
+#include <sys/types.h>
+#include <sys/uio.h>
 
 #ifndef CORO_DEFAULT_STACK
     #define CORO_DEFAULT_STACK (256u * 1024u)
@@ -79,5 +81,17 @@ int coro_join(coro_t *coro);
 int coro_join_all(coro_t **coros, size_t n);
 
 int coro_join_any(coro_t **coros, size_t n);
+
+int async_pread(int fd, void *buf, size_t n, off_t off);
+
+int async_pwrite(int fd, const void *buf, size_t n, off_t off);
+
+int async_readv(int fd, const struct iovec *iov, int iovcnt, off_t off);
+
+int async_writev(int fd, const struct iovec *iov, int iovcnt, off_t off);
+
+int async_close(int fd);
+
+int async_fsync(int fd, unsigned flags);
 
 #endif

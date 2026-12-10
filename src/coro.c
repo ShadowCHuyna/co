@@ -25,7 +25,6 @@ typedef struct coro {
     struct coro *prev;
     struct coro *next;
 
-    off_t io_offset;
     size_t inflight;
 
     struct coro_waiter *waiters;
@@ -525,27 +524,26 @@ static void coro_io_uring_loop(void* arg) {
     }
 }
 
+static int coro_io_wait(struct io_uring_sqe sqe);
+
 int async_read(int fd, void *buf, size_t nbytes) {
     struct io_uring_sqe sqe = {};
     sqe.opcode = IORING_OP_READ;
     sqe.fd = fd;
     sqe.addr = (unsigned long)buf;
     sqe.len = nbytes;
-    sqe.off = coro_current->io_offset;
-
-    if (coro_submit(sqe) < 0)
-        return -1;
-
-    coro_sleep(coro_current);
-    int res = (int)(intptr_t)coro_resumed_value();
-    if (res > 0) coro_current->io_offset += res;
-    return res;
+    sqe.off = (__u64)-1;
+    return coro_io_wait(sqe);
 }
 
 int async_write(int fd, const void *buf, size_t n) {
     struct io_uring_sqe sqe = {};
-    coro_submit(sqe);
-    coro_sleep(coro_current);
+    sqe.opcode = IORING_OP_WRITE;
+    sqe.fd = fd;
+    sqe.addr = (unsigned long)buf;
+    sqe.len = n;
+    sqe.off = (__u64)-1;
+    return coro_io_wait(sqe);
 }
 
 typedef struct coro_waiter {
@@ -655,4 +653,66 @@ int coro_join_any(coro_t **coros, size_t n) {
 
     free(nodes);
     return found;
+}
+
+static int coro_io_wait(struct io_uring_sqe sqe) {
+    int rc = coro_submit(sqe);
+    if (rc < 0) return rc;
+    coro_sleep(coro_current);
+    return (int)(intptr_t)coro_resumed_value();
+}
+
+int async_pread(int fd, void *buf, size_t n, off_t off) {
+    struct io_uring_sqe sqe = {};
+    sqe.opcode = IORING_OP_READ;
+    sqe.fd = fd;
+    sqe.addr = (unsigned long)buf;
+    sqe.len = n;
+    sqe.off = off;
+    return coro_io_wait(sqe);
+}
+
+int async_pwrite(int fd, const void *buf, size_t n, off_t off) {
+    struct io_uring_sqe sqe = {};
+    sqe.opcode = IORING_OP_WRITE;
+    sqe.fd = fd;
+    sqe.addr = (unsigned long)buf;
+    sqe.len = n;
+    sqe.off = off;
+    return coro_io_wait(sqe);
+}
+
+int async_readv(int fd, const struct iovec *iov, int iovcnt, off_t off) {
+    struct io_uring_sqe sqe = {};
+    sqe.opcode = IORING_OP_READV;
+    sqe.fd = fd;
+    sqe.addr = (unsigned long)iov;
+    sqe.len = iovcnt;
+    sqe.off = off;
+    return coro_io_wait(sqe);
+}
+
+int async_writev(int fd, const struct iovec *iov, int iovcnt, off_t off) {
+    struct io_uring_sqe sqe = {};
+    sqe.opcode = IORING_OP_WRITEV;
+    sqe.fd = fd;
+    sqe.addr = (unsigned long)iov;
+    sqe.len = iovcnt;
+    sqe.off = off;
+    return coro_io_wait(sqe);
+}
+
+int async_close(int fd) {
+    struct io_uring_sqe sqe = {};
+    sqe.opcode = IORING_OP_CLOSE;
+    sqe.fd = fd;
+    return coro_io_wait(sqe);
+}
+
+int async_fsync(int fd, unsigned flags) {
+    struct io_uring_sqe sqe = {};
+    sqe.opcode = IORING_OP_FSYNC;
+    sqe.fd = fd;
+    sqe.fsync_flags = flags;
+    return coro_io_wait(sqe);
 }
