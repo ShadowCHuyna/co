@@ -556,7 +556,11 @@ typedef struct coro_waiter {
 } coro_waiter_t;
 
 static void coro_reap(coro_t *coro) {
-    if (coro->sched && coro->sleeping)
+    if (!coro->sched) {
+        coro_free_mem(coro);
+        return;
+    }
+    if (coro->sleeping)
         sleeping_remove(coro->sched, coro);
     if (coro->map) {
         munmap(coro->map, coro->map_size);
