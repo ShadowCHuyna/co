@@ -6,6 +6,7 @@ Suite *join_suite(void);
 Suite *file_suite(void);
 Suite *event_suite(void);
 Suite *socket_suite(void);
+Suite *mutex_suite(void);
 
 int main(void) {
     SRunner *sr = srunner_create(core_suite());
@@ -13,6 +14,7 @@ int main(void) {
     srunner_add_suite(sr, file_suite());
     srunner_add_suite(sr, event_suite());
     srunner_add_suite(sr, socket_suite());
+    srunner_add_suite(sr, mutex_suite());
 
     srunner_run_all(sr, CK_NORMAL);
     int failed = srunner_ntests_failed(sr);
