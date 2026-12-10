@@ -1,8 +1,8 @@
+#define _GNU_SOURCE
+
 #include "coro.h"
 #include <stddef.h>
 #include <unistd.h>
-
-#define _GNU_SOURCE
 
 #include <ucontext.h>
 #include <stdlib.h>
@@ -10,9 +10,9 @@
 #include <sys/mman.h>
 
 typedef struct coro {
-    ucontext_t ctx;       // сохраняемый контекст корутины 
-    ucontext_t parent;    // контекст последнего вызывающего
-    char *map;            // mmap-база (guard-страница + стек)
+    ucontext_t ctx;
+    ucontext_t parent;
+    char *map;            // mmap (guard-страница + стек)
     size_t map_size;
 
     bool free_pending;
@@ -148,6 +148,19 @@ void coro_exit(void) {
     swapcontext(&coro->ctx, &coro->parent);
 }
 
+typedef struct io_uring {
+    unsigned *sring_tail, 
+             *sring_mask, 
+             *sring_array, 
+             *cring_head, 
+             *cring_tail, 
+             *cring_mask;
+
+    struct io_uring_sqe *sqes;
+    struct io_uring_cqe *cqes;
+    int ring_fd;
+    off_t offset;
+} io_uring_t;
 
 typedef struct queue {
     coro_t *head;
@@ -155,8 +168,12 @@ typedef struct queue {
     size_t lenght;
 } queue_t;
 
+static int setup_uring(io_uring_t* ring);
+static void coro_io_uring_loop(void* arg);
+
 typedef struct coro_sched {
     size_t stack_size;
+    io_uring_t io_uring;
     queue_t runing;
     queue_t sleeping;
 } coro_sched_t;
@@ -213,6 +230,11 @@ static coro_t* sleeping_pop(coro_sched_t* sched) {
 coro_sched_t *coro_sched_new(size_t stack_size) {
     coro_sched_t* sched = calloc(1, sizeof(coro_sched_t));
     sched->stack_size = stack_size ? stack_size : CORO_DEFAULT_STACK;
+    if(setup_uring(&sched->io_uring)!=0) return NULL;
+    if(coro_spawn(sched, coro_io_uring_loop, NULL) != 0) {
+        coro_sched_free(sched);
+        return NULL;
+    }
     return sched;
 }
 
@@ -222,22 +244,25 @@ void coro_sched_free(coro_sched_t *sched) {
     while ((coro = sleeping_pop(sched))) coro_free(coro);
 }
 
-void coro_spawn(coro_sched_t *sched, coro_fn fn, void *arg) {
-    if (!sched) return;
+int coro_spawn(coro_sched_t *sched, coro_fn fn, void *arg) {
+    if (!sched) return -1;
     if(sched->stack_size==0) sched->stack_size = CORO_DEFAULT_STACK;
     coro_t *coro = coro_new(fn, arg, sched->stack_size);
-    if (!coro) return;
+    if (!coro) return -1;
     coro->sched=sched;
 
     qpush(sched, coro);
+
+    return 0;
 }
 
 void coro_sched_run(coro_sched_t *sched) {
     if (!sched) return;
     coro_t* coro;
     while ((coro = qpop(sched))) {
-        if(coro_resume(coro)==CORO_OK) coro_free(coro);
-        else qpush(sched, coro);
+        CORO_RESUME_STATUS_t status = coro_resume(coro);
+        if(status != CORO_ERROR && status != CORO_OK) 
+            qpush(sched, coro);
     }
 }
 
@@ -280,25 +305,7 @@ void coro_sleep(coro_t* coro) {
 #include <sys/uio.h>
 #include <unistd.h>
 
-
-int async_read(int fd, void *buf, size_t nbytes) {
-    struct io_uring_sqe sqe = {};
-    coro_submit(sqe);
-    coro_sleep(coro_current);
-}
-
-
-
-unsigned *sring_tail, 
-         *sring_mask, 
-         *sring_array, 
-         *cring_head, 
-         *cring_tail, 
-         *cring_mask;
-
-struct io_uring_sqe *sqes;
-struct io_uring_cqe *cqes;
-int ring_fd;
+#include <linux/io_uring.h>
 
 #define io_uring_smp_store_release(p, v) \
     atomic_store_explicit((_Atomic typeof(*(p)) *)(p), (v), memory_order_release)
@@ -307,28 +314,30 @@ int ring_fd;
     atomic_load_explicit((_Atomic typeof(*(p)) *)(p), memory_order_acquire)
 
 int io_uring_setup(unsigned entries, struct io_uring_params *p) {
-//   int ret = syscall(__NR_io_uring_setup, entries, p);
-//   return (ret < 0) ? -errno : ret;
+  int ret = syscall(__NR_io_uring_setup, entries, p);
+  return (ret < 0) ? -errno : ret;
 }
 
 int io_uring_enter(int ring_fd, unsigned int to_submit, unsigned int min_complete, unsigned int flags) {
-//   int ret = syscall(__NR_io_uring_enter, ring_fd, to_submit, min_complete, flags, NULL, 0);
-//   return (ret < 0) ? -errno : ret;
+  int ret = syscall(__NR_io_uring_enter, ring_fd, to_submit, min_complete, flags, NULL, 0);
+  return (ret < 0) ? -errno : ret;
 }
 
-int coro_submit(struct io_uring_sqe sqe) {
-    unsigned tail = *sring_tail;
-    unsigned index = tail & *sring_mask;
+static int coro_submit(struct io_uring_sqe sqe) {
+    io_uring_t* ring = &coro_current->sched->io_uring;
+
+    unsigned tail = *ring->sring_tail;
+    unsigned index = tail & *ring->sring_mask;
 
     sqe.user_data = (__u64)coro_current;
 
-    sqes[index] = sqe;
-    sring_array[index] = index;
+    ring->sqes[index] = sqe;
+    ring->sring_array[index] = index;
     tail++;
 
-    io_uring_smp_store_release(sring_tail, tail);
+    io_uring_smp_store_release(ring->sring_tail, tail);
 
-    int ret = io_uring_enter(ring_fd, 1, 1, IORING_ENTER_GETEVENTS);
+    int ret = io_uring_enter(ring->ring_fd, 1, 1, IORING_ENTER_GETEVENTS);
     if (ret < 0) {
         perror("io_uring_enter");
         return -1;
@@ -337,6 +346,125 @@ int coro_submit(struct io_uring_sqe sqe) {
     return ret;
 }
 
-static void io_uring_step() {
+static int setup_uring(io_uring_t* ring) {
+    struct io_uring_params p;
+    void *sq_ptr, *cq_ptr;
 
+    /* See io_uring_setup(2) for io_uring_params.flags you can set */
+    memset(&p, 0, sizeof(p));
+    ring->ring_fd = io_uring_setup(IO_URING_QUEUE_DEPTH, &p);
+    if (ring->ring_fd < 0) {
+        perror("io_uring_setup");
+        return 1;
+    }
+
+    /*
+    * io_uring communication happens via 2 shared kernel-user space ring
+    * buffers, which can be jointly mapped with a single mmap() call in
+    * kernels >= 5.4.
+    */
+
+    int sring_sz = p.sq_off.array + p.sq_entries * sizeof(unsigned);
+    int cring_sz = p.cq_off.cqes + p.cq_entries * sizeof(struct io_uring_cqe);
+
+    /* Rather than check for kernel version, the recommended way is to
+    * check the features field of the io_uring_params structure, which is a
+    * bitmask. If IORING_FEAT_SINGLE_MMAP is set, we can do away with the
+    * second mmap() call to map in the completion ring separately.
+    */
+    if (p.features & IORING_FEAT_SINGLE_MMAP) {
+        if (cring_sz > sring_sz) sring_sz = cring_sz;
+        cring_sz = sring_sz;
+    }
+
+    /* Map in the submission and completion queue ring buffers.
+    *  Kernels < 5.4 only map in the submission queue, though.
+    */
+    sq_ptr = mmap(0, sring_sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, ring->ring_fd, IORING_OFF_SQ_RING);
+    if (sq_ptr == MAP_FAILED) {
+        perror("mmap");
+        return 1;
+    }
+
+    if (p.features & IORING_FEAT_SINGLE_MMAP) {
+        cq_ptr = sq_ptr;
+    } else {
+        /* Map in the completion queue ring buffer in older kernels separately */
+        cq_ptr = mmap(0, cring_sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, ring->ring_fd, IORING_OFF_CQ_RING);
+        if (cq_ptr == MAP_FAILED) {
+            perror("mmap");
+            return 1;
+        }
+    }
+    /* Save useful fields for later easy reference */
+    ring->sring_tail = sq_ptr + p.sq_off.tail;
+    ring->sring_mask = sq_ptr + p.sq_off.ring_mask;
+    ring->sring_array = sq_ptr + p.sq_off.array;
+
+    /* Map in the submission queue entries array */
+    ring->sqes = mmap(0, p.sq_entries * sizeof(struct io_uring_sqe), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, ring->ring_fd, IORING_OFF_SQES);
+    if (ring->sqes == MAP_FAILED) {
+        perror("mmap");
+        return 1;
+    }
+
+    /* Save useful fields for later easy reference */
+    ring->cring_head = cq_ptr + p.cq_off.head;
+    ring->cring_tail = cq_ptr + p.cq_off.tail;
+    ring->cring_mask = cq_ptr + p.cq_off.ring_mask;
+    ring->cqes = cq_ptr + p.cq_off.cqes;
+
+    return 0;
+}
+
+static int read_from_cq(struct io_uring_cqe* cqe) {
+    io_uring_t* ring = &coro_current->sched->io_uring;
+    
+    /* Read barrier */
+    unsigned head = io_uring_smp_load_acquire(ring->cring_head);
+    /*
+    * Remember, this is a ring buffer. If head == tail, it means that the
+    * buffer is empty.
+    * */
+    if (head == *ring->cring_tail) return -1;
+
+    /* Get the entry */
+    *cqe = ring->cqes[head & (*ring->cring_mask)];
+    head++;
+
+    /* Write barrier so that update to the head are made visible */
+    io_uring_smp_store_release(ring->cring_head, head);
+
+    return 0;
+}
+
+static void coro_io_uring_loop(void* arg) {
+    struct io_uring_cqe cqe = {0};
+    while ((coro_current->sched->runing.lenght+coro_current->sched->sleeping.lenght)>1) {   
+        while (read_from_cq(&cqe)==0) {
+            coro_t* coro = (coro_t*)cqe.user_data;
+            coro_current->sched->io_uring.offset+=cqe.res;
+            coro_wake_v(coro, (void*)cqe.res);
+        }
+        coro_yield();
+    }
+}
+
+int async_read(int fd, void *buf, size_t nbytes) {
+    struct io_uring_sqe sqe = {};
+    sqe.opcode = IORING_OP_READ;
+    sqe.fd = fd;
+    sqe.addr = (unsigned long)buf;
+    sqe.len = nbytes;
+    sqe.off = coro_current->sched->io_uring.offset;
+    
+    coro_submit(sqe);
+    coro_sleep(coro_current);
+    return (int)coro_resumed_value();
+}
+
+int async_write(int fd, const void *buf, size_t n) {
+    struct io_uring_sqe sqe = {};
+    coro_submit(sqe);
+    coro_sleep(coro_current);
 }

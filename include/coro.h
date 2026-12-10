@@ -9,6 +9,9 @@
 #ifndef CORO_GUARD_PAGE
     #define CORO_GUARD_PAGE    4096u
 #endif
+#ifndef IO_URING_QUEUE_DEPTH
+    #define IO_URING_QUEUE_DEPTH 128
+#endif
 typedef enum CORO_STATE {
     CORO_NEW       = 0, // создана, ещё не запускалась 
     CORO_RUNNING   = 1, // выполняется 
@@ -53,7 +56,7 @@ coro_sched_t *coro_sched_new(size_t stack_size);
 
 void coro_sched_free(coro_sched_t *sched);
 
-void coro_spawn(coro_sched_t *sched, coro_fn fn, void *arg);
+int coro_spawn(coro_sched_t *sched, coro_fn fn, void *arg);
 
 void coro_sched_run(coro_sched_t *sched);
 
@@ -65,8 +68,8 @@ void coro_sleep(coro_t* coro);
 
 // asyncio
 
-#include <linux/io_uring.h>
+int async_read(int fd, void *buf, size_t nbytes);
 
-int coro_submit(struct io_uring_sqe sqe);
+int async_write(int fd, const void *buf, size_t n);
 
 #endif
