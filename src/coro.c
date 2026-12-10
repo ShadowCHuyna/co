@@ -24,6 +24,9 @@ typedef struct coro {
     bool sleeping;
     struct coro *prev;
     struct coro *next;
+
+    off_t io_offset;   // io_uring
+    size_t inflight;   // незавершённые io_uring-запросы
 } coro_t;
 
 static __thread coro_t* coro_current = NULL;
@@ -34,7 +37,11 @@ static void coro_trampoline(coro_t *coro, coro_fn fn, void* arg) {
     coro_exit();
 }
 
+static void sleeping_remove(coro_sched_t* sched, coro_t* coro);
+
 static void coro_free_mem(coro_t *coro) {
+    if (coro->sched && coro->sleeping)
+        sleeping_remove(coro->sched, coro);
     if (coro->map) munmap(coro->map, coro->map_size);
     free(coro);
 }
@@ -114,8 +121,9 @@ CORO_RESUME_STATUS_t coro_resume_v(coro_t *coro, void* value) {
         return CORO_ERROR;
     }
 
-    if (coro->free_pending) { // корутина удалила себя сама 
-        coro_free_mem(coro);
+    if (coro->free_pending) {
+        if (coro->inflight == 0)
+            coro_free_mem(coro);
         return CORO_OK;
     }
     return coro->state == CORO_DEAD ? CORO_OK : CORO_YIELDED;
@@ -159,13 +167,18 @@ typedef struct io_uring {
     struct io_uring_sqe *sqes;
     struct io_uring_cqe *cqes;
     int ring_fd;
-    off_t offset;
+
+
+    void *sq_ptr;
+    size_t sring_sz;
+    void *cq_ptr;
+    size_t cring_sz;
+    size_t sqes_sz;
 } io_uring_t;
 
 typedef struct queue {
     coro_t *head;
     coro_t *tail;
-    size_t lenght;
 } queue_t;
 
 static int setup_uring(io_uring_t* ring);
@@ -176,6 +189,9 @@ typedef struct coro_sched {
     io_uring_t io_uring;
     queue_t runing;
     queue_t sleeping;
+    size_t coro_count;
+    size_t io_inflight;
+    coro_t* io_loop;
 } coro_sched_t;
 
 static void qpush(coro_sched_t* sched, coro_t* coro) {
@@ -188,8 +204,6 @@ static void qpush(coro_sched_t* sched, coro_t* coro) {
         sched->runing.head = coro;
 
     sched->runing.tail = coro;
-
-    sched->runing.lenght++;
 }
 
 static coro_t* qpop(coro_sched_t* sched) {
@@ -199,13 +213,11 @@ static coro_t* qpop(coro_sched_t* sched) {
     sched->runing.head = coro->next;
     if (!sched->runing.head) sched->runing.tail = NULL;
     coro->next = NULL;
-
-    sched->runing.lenght--;
     return coro;
 }
 
 static void sleeping_remove(coro_sched_t* sched, coro_t* coro) {
-    if (!sched || !coro) return;
+    if (!sched || !coro || !coro->sleeping) return;
     if (coro->prev)
         coro->prev->next = coro->next;
     else
@@ -217,8 +229,7 @@ static void sleeping_remove(coro_sched_t* sched, coro_t* coro) {
         sched->sleeping.tail = coro->prev;
 
     coro->prev = coro->next = NULL;
-
-    sched->sleeping.lenght--;
+    coro->sleeping = false;
 }
 
 static coro_t* sleeping_pop(coro_sched_t* sched) {
@@ -229,28 +240,45 @@ static coro_t* sleeping_pop(coro_sched_t* sched) {
 
 coro_sched_t *coro_sched_new(size_t stack_size) {
     coro_sched_t* sched = calloc(1, sizeof(coro_sched_t));
+    if (!sched) return NULL;
     sched->stack_size = stack_size ? stack_size : CORO_DEFAULT_STACK;
-    if(setup_uring(&sched->io_uring)!=0) return NULL;
+    if(setup_uring(&sched->io_uring)!=0) {
+        coro_sched_free(sched);
+        return NULL;
+    }
     if(coro_spawn(sched, coro_io_uring_loop, NULL) != 0) {
         coro_sched_free(sched);
         return NULL;
     }
+    sched->io_loop = sched->runing.tail;
+    sched->coro_count--;
     return sched;
 }
 
 void coro_sched_free(coro_sched_t *sched) {
+    if (!sched) return;
+
     coro_t* coro;
-    while ((coro = qpop(sched))) coro_free(coro);
-    while ((coro = sleeping_pop(sched))) coro_free(coro);
+    while ((coro = qpop(sched))) coro_free_mem(coro);
+    while ((coro = sleeping_pop(sched))) coro_free_mem(coro);
+
+    io_uring_t* ring = &sched->io_uring;
+    if (ring->ring_fd >= 0) close(ring->ring_fd);
+    if (ring->sq_ptr) munmap(ring->sq_ptr, ring->sring_sz);
+    if (ring->cq_ptr && ring->cq_ptr != ring->sq_ptr)
+        munmap(ring->cq_ptr, ring->cring_sz);
+    if (ring->sqes) munmap(ring->sqes, ring->sqes_sz);
+
+    free(sched);
 }
 
 int coro_spawn(coro_sched_t *sched, coro_fn fn, void *arg) {
     if (!sched) return -1;
-    if(sched->stack_size==0) sched->stack_size = CORO_DEFAULT_STACK;
     coro_t *coro = coro_new(fn, arg, sched->stack_size);
     if (!coro) return -1;
     coro->sched=sched;
 
+    sched->coro_count++;
     qpush(sched, coro);
 
     return 0;
@@ -260,16 +288,22 @@ void coro_sched_run(coro_sched_t *sched) {
     if (!sched) return;
     coro_t* coro;
     while ((coro = qpop(sched))) {
-        CORO_RESUME_STATUS_t status = coro_resume(coro);
-        if(status != CORO_ERROR && status != CORO_OK) 
-            qpush(sched, coro);
+        CORO_RESUME_STATUS_t status = coro_resume_v(coro, coro->recv);
+
+        if (status == CORO_YIELDED) {
+            if (!coro->sleeping)
+                qpush(sched, coro);
+        } else if (status == CORO_OK) {
+            if (coro != sched->io_loop && sched->coro_count > 0)
+                sched->coro_count--;
+        }
     }
 }
 
 void coro_wake(coro_t *coro) { coro_wake_v(coro, NULL); }
 
 void coro_wake_v(coro_t *coro, void* value) {
-    if(!coro->sched) return;
+    if (!coro || !coro->sched || !coro->sleeping) return;
     sleeping_remove(coro->sched, coro);
     coro->recv = value;
     qpush(coro->sched, coro);
@@ -286,7 +320,7 @@ void coro_sleep(coro_t* coro) {
     coro->sched->sleeping.tail = coro;
 
     coro->sleeping = true;
-    coro->sched->sleeping.lenght++;
+    coro_yield();
 }
 
 // ============== async ==============
@@ -295,6 +329,7 @@ void coro_sleep(coro_t* coro) {
 #include <fcntl.h>
 #include <linux/fs.h>
 #include <stdatomic.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -314,13 +349,13 @@ void coro_sleep(coro_t* coro) {
     atomic_load_explicit((_Atomic typeof(*(p)) *)(p), memory_order_acquire)
 
 int io_uring_setup(unsigned entries, struct io_uring_params *p) {
-  int ret = syscall(__NR_io_uring_setup, entries, p);
-  return (ret < 0) ? -errno : ret;
+    int ret = syscall(__NR_io_uring_setup, entries, p);
+    return (ret < 0) ? -errno : ret;
 }
 
 int io_uring_enter(int ring_fd, unsigned int to_submit, unsigned int min_complete, unsigned int flags) {
-  int ret = syscall(__NR_io_uring_enter, ring_fd, to_submit, min_complete, flags, NULL, 0);
-  return (ret < 0) ? -errno : ret;
+    int ret = syscall(__NR_io_uring_enter, ring_fd, to_submit, min_complete, flags, NULL, 0);
+    return (ret < 0) ? -errno : ret;
 }
 
 static int coro_submit(struct io_uring_sqe sqe) {
@@ -337,8 +372,14 @@ static int coro_submit(struct io_uring_sqe sqe) {
 
     io_uring_smp_store_release(ring->sring_tail, tail);
 
-    int ret = io_uring_enter(ring->ring_fd, 1, 1, IORING_ENTER_GETEVENTS);
+    /* учитываем запрос до enter: CQE может прийти сразу */
+    coro_current->inflight++;
+    coro_current->sched->io_inflight++;
+
+    int ret = io_uring_enter(ring->ring_fd, 1, 0, 0);
     if (ret < 0) {
+        if (coro_current->inflight > 0) coro_current->inflight--;
+        if (coro_current->sched->io_inflight > 0) coro_current->sched->io_inflight--;
         perror("io_uring_enter");
         return -1;
     }
@@ -349,6 +390,8 @@ static int coro_submit(struct io_uring_sqe sqe) {
 static int setup_uring(io_uring_t* ring) {
     struct io_uring_params p;
     void *sq_ptr, *cq_ptr;
+
+    ring->ring_fd = -1;
 
     /* See io_uring_setup(2) for io_uring_params.flags you can set */
     memset(&p, 0, sizeof(p));
@@ -364,8 +407,8 @@ static int setup_uring(io_uring_t* ring) {
     * kernels >= 5.4.
     */
 
-    int sring_sz = p.sq_off.array + p.sq_entries * sizeof(unsigned);
-    int cring_sz = p.cq_off.cqes + p.cq_entries * sizeof(struct io_uring_cqe);
+    ring->sring_sz = p.sq_off.array + p.sq_entries * sizeof(unsigned);
+    ring->cring_sz = p.cq_off.cqes + p.cq_entries * sizeof(struct io_uring_cqe);
 
     /* Rather than check for kernel version, the recommended way is to
     * check the features field of the io_uring_params structure, which is a
@@ -373,37 +416,43 @@ static int setup_uring(io_uring_t* ring) {
     * second mmap() call to map in the completion ring separately.
     */
     if (p.features & IORING_FEAT_SINGLE_MMAP) {
-        if (cring_sz > sring_sz) sring_sz = cring_sz;
-        cring_sz = sring_sz;
+        if (ring->cring_sz > ring->sring_sz) ring->sring_sz = ring->cring_sz;
+        ring->cring_sz = ring->sring_sz;
     }
+
+    ring->sqes_sz = p.sq_entries * sizeof(struct io_uring_sqe);
 
     /* Map in the submission and completion queue ring buffers.
     *  Kernels < 5.4 only map in the submission queue, though.
     */
-    sq_ptr = mmap(0, sring_sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, ring->ring_fd, IORING_OFF_SQ_RING);
+    sq_ptr = mmap(0, ring->sring_sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, ring->ring_fd, IORING_OFF_SQ_RING);
     if (sq_ptr == MAP_FAILED) {
         perror("mmap");
         return 1;
     }
+    ring->sq_ptr = sq_ptr;
 
     if (p.features & IORING_FEAT_SINGLE_MMAP) {
         cq_ptr = sq_ptr;
     } else {
         /* Map in the completion queue ring buffer in older kernels separately */
-        cq_ptr = mmap(0, cring_sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, ring->ring_fd, IORING_OFF_CQ_RING);
+        cq_ptr = mmap(0, ring->cring_sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, ring->ring_fd, IORING_OFF_CQ_RING);
         if (cq_ptr == MAP_FAILED) {
             perror("mmap");
             return 1;
         }
     }
+    ring->cq_ptr = cq_ptr;
+
     /* Save useful fields for later easy reference */
     ring->sring_tail = sq_ptr + p.sq_off.tail;
     ring->sring_mask = sq_ptr + p.sq_off.ring_mask;
     ring->sring_array = sq_ptr + p.sq_off.array;
 
     /* Map in the submission queue entries array */
-    ring->sqes = mmap(0, p.sq_entries * sizeof(struct io_uring_sqe), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, ring->ring_fd, IORING_OFF_SQES);
+    ring->sqes = mmap(0, ring->sqes_sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, ring->ring_fd, IORING_OFF_SQES);
     if (ring->sqes == MAP_FAILED) {
+        ring->sqes = NULL;
         perror("mmap");
         return 1;
     }
@@ -439,12 +488,28 @@ static int read_from_cq(struct io_uring_cqe* cqe) {
 }
 
 static void coro_io_uring_loop(void* arg) {
+    coro_sched_t* sched = coro_current->sched;
     struct io_uring_cqe cqe = {0};
-    while ((coro_current->sched->runing.lenght+coro_current->sched->sleeping.lenght)>1) {   
-        while (read_from_cq(&cqe)==0) {
+
+    /* Пока есть живые пользовательские корутины или незавершённые
+     * запросы (например, корутина уже мертва, но её CQE ещё не пришёл). */
+    while (sched->coro_count || sched->io_inflight) {
+        while (read_from_cq(&cqe) == 0) {
             coro_t* coro = (coro_t*)cqe.user_data;
-            coro_current->sched->io_uring.offset+=cqe.res;
-            coro_wake_v(coro, (void*)cqe.res);
+            if (!coro) continue;
+
+            if (coro->inflight > 0) coro->inflight--;
+            if (sched->io_inflight > 0) sched->io_inflight--;
+
+            if (coro->state == CORO_DEAD) {
+                /* Корутина завершилась раньше, чем пришёл её последний CQE.
+                 * Теперь запросов нет — можно безопасно освободить. */
+                if (coro->free_pending && coro->inflight == 0)
+                    coro_free_mem(coro);
+                continue;
+            }
+
+            coro_wake_v(coro, (void*)(intptr_t)cqe.res);
         }
         coro_yield();
     }
@@ -456,11 +521,15 @@ int async_read(int fd, void *buf, size_t nbytes) {
     sqe.fd = fd;
     sqe.addr = (unsigned long)buf;
     sqe.len = nbytes;
-    sqe.off = coro_current->sched->io_uring.offset;
-    
-    coro_submit(sqe);
+    sqe.off = coro_current->io_offset;
+
+    if (coro_submit(sqe) < 0)
+        return -1;
+
     coro_sleep(coro_current);
-    return (int)coro_resumed_value();
+    int res = (int)(intptr_t)coro_resumed_value();
+    if (res > 0) coro_current->io_offset += res;
+    return res;
 }
 
 int async_write(int fd, const void *buf, size_t n) {
