@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <sys/types.h>
 #include <sys/uio.h>
+#include <sys/socket.h>
 
 #ifndef CORO_DEFAULT_STACK
     #define CORO_DEFAULT_STACK (256u * 1024u)
@@ -93,5 +94,27 @@ int async_writev(int fd, const struct iovec *iov, int iovcnt, off_t off);
 int async_close(int fd);
 
 int async_fsync(int fd, unsigned flags);
+
+int async_sleep_ms(unsigned ms);
+
+int async_poll(int fd, unsigned events, int timeout_ms);
+
+int async_cancel(coro_t *coro);
+
+int async_socket(int domain, int type, int protocol);
+
+int async_accept(int fd, struct sockaddr *addr, socklen_t *addrlen);
+
+int async_connect(int fd, const struct sockaddr *addr, socklen_t addrlen);
+
+int async_send(int fd, const void *buf, size_t n, int flags);
+
+int async_recv(int fd, void *buf, size_t n, int flags);
+
+int async_sendmsg(int fd, const struct msghdr *msg, unsigned flags);
+
+int async_recvmsg(int fd, struct msghdr *msg, unsigned flags);
+
+int async_shutdown(int fd, int how);
 
 #endif
