@@ -62,12 +62,13 @@ static void co_try_contended(void *arg) {
 START_TEST(test_mutex_try_lock_contended) {
     mutex_ctx c = {0};
 
-    co_sched_t *s = co_sched_new(0);
-    ck_assert_ptr_nonnull(s);
-    ck_assert_ptr_nonnull(co_sched_spawn(s, co_holder_hold, &c));
-    ck_assert_ptr_nonnull(co_sched_spawn(s, co_try_contended, &c));
-    co_sched_run(s);
-    co_sched_free(s);
+    co_sched_t s;
+    co_sched_init(&s,0);
+    ck_assert_ptr_nonnull(&s);
+    ck_assert_ptr_nonnull(co_sched_spawn(&s, co_holder_hold, &c));
+    ck_assert_ptr_nonnull(co_sched_spawn(&s, co_try_contended, &c));
+    co_sched_run(&s);
+    co_sched_free(&s);
 
     ck_assert_int_eq(c.n, 1);
     ck_assert_int_eq(c.rc[0], -EAGAIN);
@@ -111,12 +112,13 @@ START_TEST(test_mutex_blocks_and_wakes) {
 
     waiter_arg wa = { .c = &c, .id = 2 };
 
-    co_sched_t *s = co_sched_new(0);
-    ck_assert_ptr_nonnull(s);
-    ck_assert_ptr_nonnull(co_sched_spawn(s, co_blocker_holder, &c));
-    ck_assert_ptr_nonnull(co_sched_spawn(s, co_blocker_waiter, &wa));
-    co_sched_run(s);
-    co_sched_free(s);
+    co_sched_t s;
+    co_sched_init(&s,0);
+    ck_assert_ptr_nonnull(&s);
+    ck_assert_ptr_nonnull(co_sched_spawn(&s, co_blocker_holder, &c));
+    ck_assert_ptr_nonnull(co_sched_spawn(&s, co_blocker_waiter, &wa));
+    co_sched_run(&s);
+    co_sched_free(&s);
 
     ck_assert_int_eq(c.order_n, 3);
     ck_assert_int_eq(c.order[0], 1);
@@ -149,13 +151,14 @@ START_TEST(test_mutex_fifo_order) {
         { .c = &c, .id = 3 },
     };
 
-    co_sched_t *s = co_sched_new(0);
-    ck_assert_ptr_nonnull(s);
-    ck_assert_ptr_nonnull(co_sched_spawn(s, co_fifo_holder, &c));
+    co_sched_t s;
+    co_sched_init(&s, 0);
+    ck_assert_ptr_nonnull(&s);
+    ck_assert_ptr_nonnull(co_sched_spawn(&s, co_fifo_holder, &c));
     for (int i = 0; i < 3; i++)
-        ck_assert_ptr_nonnull(co_sched_spawn(s, co_fifo_waiter, &wa[i]));
-    co_sched_run(s);
-    co_sched_free(s);
+        ck_assert_ptr_nonnull(co_sched_spawn(&s, co_fifo_waiter, &wa[i]));
+    co_sched_run(&s);
+    co_sched_free(&s);
 
     ck_assert_int_eq(c.order_n, 4);
     for (int i = 0; i < 4; i++)

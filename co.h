@@ -1,5 +1,6 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#include <time.h>
 #endif
 
 #ifndef CO_H_
@@ -11,6 +12,7 @@
 #include <sys/socket.h>
 #include <ucontext.h>
 #include <stdbool.h>
+#include <linux/io_uring.h>
 
 #ifndef CORO_DEFAULT_STACK
     #define CORO_DEFAULT_STACK (256u * 1024u)
@@ -66,9 +68,44 @@ typedef struct co {
     struct co *dead_next;
 } co_t;
 
+typedef struct io_uring {
+    unsigned *sring_tail,
+             *sring_mask,
+             *sring_array,
+             *cring_head,
+             *cring_tail,
+             *cring_mask;
+
+    struct io_uring_sqe *sqes;
+    struct io_uring_cqe *cqes;
+    int ring_fd;
+
+    void *sq_ptr;
+    size_t sring_sz;
+    void *cq_ptr;
+    size_t cring_sz;
+    size_t sqes_sz;
+} io_uring_t;
+
+typedef struct queue {
+    co_t *head;
+    co_t *tail;
+} queue_t;
+
+typedef struct co_sched {
+    size_t stack_size;
+    io_uring_t io_uring;
+    queue_t runing;
+    queue_t sleeping;
+    size_t co_count;
+    size_t io_inflight;
+    co_t* io_loop;
+    bool stop;
+    co_t* dead;
+} co_sched_t;
+
 typedef void (*co_fn)(void *arg);
 
-CO_PUBDEF co_t *co_new(co_fn fn, void *arg, size_t stack_size);
 CO_PUBDEF int co_init(co_t *coro, co_fn fn, void *arg, size_t stack_size);
 
 CO_PUBDEF void co_destroy(co_t *coro);
@@ -91,7 +128,7 @@ CO_PUBDEF int co_join_any(co_t **coros, size_t n);
 CO_PUBDEF void co_exit(void);
 
 
-CO_PUBDEF co_sched_t *co_sched_new(size_t stack_size);
+CO_PUBDEF int co_sched_init(co_sched_t *sched, size_t stack_size);
 CO_PUBDEF void co_sched_free(co_sched_t *sched);
 CO_PUBDEF co_t *co_sched_spawn(co_sched_t *sched, co_fn fn, void *arg);
 CO_PUBDEF void co_sched_run(co_sched_t *sched);
@@ -178,11 +215,11 @@ static void co_free_mem(co_t *coro) {
     if (coro->sched && coro->sleeping)
         sleeping_remove(coro->sched, coro);
     if (coro->map) munmap(coro->map, coro->map_size);
-    free(coro);
 }
 
 CO_PUBDEF int co_init(co_t *coro, co_fn fn, void *arg, size_t stack_size) {
     if (!coro) return -1;
+    memset(coro, 0, sizeof(*coro)); 
 
     if (!stack_size) stack_size = CORO_DEFAULT_STACK;
     stack_size = (stack_size + 4095) & ~(size_t)4095;
@@ -192,7 +229,6 @@ CO_PUBDEF int co_init(co_t *coro, co_fn fn, void *arg, size_t stack_size) {
     char *base = mmap(NULL, map_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 
     if (base == MAP_FAILED) {
-        free(coro);
         return -1;
     }
 
@@ -204,7 +240,6 @@ CO_PUBDEF int co_init(co_t *coro, co_fn fn, void *arg, size_t stack_size) {
 
     if (getcontext(&coro->ctx) == -1) {
         munmap(base, map_size);
-        free(coro);
         return -1;
     }
 
@@ -213,12 +248,6 @@ CO_PUBDEF int co_init(co_t *coro, co_fn fn, void *arg, size_t stack_size) {
     coro->ctx.uc_link = NULL; 
     makecontext(&coro->ctx, (void (*)(void))co_trampoline, 3, coro, fn, arg);
     return 0;
-}
-
-CO_PUBDEF co_t *co_new(co_fn fn, void *arg, size_t stack_size) {
-    co_t *coro = calloc(1, sizeof(*coro));
-    if(co_init(coro, fn, arg, stack_size)!=0) return NULL;
-    return coro;
 }
 
 CO_PUBDEF void co_destroy(co_t *coro) {
@@ -297,45 +326,8 @@ CO_PUBDEF void co_exit(void) {
     swapcontext(&coro->ctx, &coro->parent);
 }
 
-typedef struct io_uring {
-    unsigned *sring_tail, 
-             *sring_mask, 
-             *sring_array, 
-             *cring_head, 
-             *cring_tail, 
-             *cring_mask;
-
-    struct io_uring_sqe *sqes;
-    struct io_uring_cqe *cqes;
-    int ring_fd;
-
-
-    void *sq_ptr;
-    size_t sring_sz;
-    void *cq_ptr;
-    size_t cring_sz;
-    size_t sqes_sz;
-} io_uring_t;
-
-typedef struct queue {
-    co_t *head;
-    co_t *tail;
-} queue_t;
-
 static int setup_uring(io_uring_t* ring);
 static void co_io_uring_loop(void* arg);
-
-typedef struct co_sched {
-    size_t stack_size;
-    io_uring_t io_uring;
-    queue_t runing;
-    queue_t sleeping;
-    size_t co_count;
-    size_t io_inflight;
-    co_t* io_loop;
-    bool stop;
-    co_t* dead;
-} co_sched_t;
 
 static void qpush(co_sched_t* sched, co_t* coro) {
     if (!sched || !coro) return;
@@ -381,22 +373,38 @@ static co_t* sleeping_pop(co_sched_t* sched) {
     return coro;
 }
 
-CO_PUBDEF co_sched_t *co_sched_new(size_t stack_size) {
-    co_sched_t* sched = calloc(1, sizeof(co_sched_t));
-    if (!sched) return NULL;
+static void io_uring_close(io_uring_t *ring) {
+    if (!ring) return;
+    if (ring->ring_fd >= 0) close(ring->ring_fd);
+    void *sq = ring->sq_ptr;
+    void *cq = ring->cq_ptr;
+    if (sq) munmap(sq, ring->sring_sz);
+    if (cq && cq != sq) munmap(cq, ring->cring_sz);
+    if (ring->sqes) munmap(ring->sqes, ring->sqes_sz);
+    ring->ring_fd = -1;
+    ring->sq_ptr = ring->cq_ptr = NULL;
+    ring->sqes = NULL;
+    ring->sring_sz = ring->cring_sz = ring->sqes_sz = 0;
+}
+
+CO_PUBDEF int co_sched_init(co_sched_t *sched, size_t stack_size) {
+    if (!sched) return -1;
+    memset(sched, 0, sizeof(*sched));
     sched->stack_size = stack_size ? stack_size : CORO_DEFAULT_STACK;
-    if(setup_uring(&sched->io_uring)!=0) {
-        co_sched_free(sched);
-        return NULL;
+
+    if (setup_uring(&sched->io_uring) != 0) {
+        io_uring_close(&sched->io_uring);
+        return -1;
     }
+
     co_t* loop = co_sched_spawn(sched, co_io_uring_loop, NULL);
     if (!loop) {
-        co_sched_free(sched);
-        return NULL;
+        io_uring_close(&sched->io_uring);
+        return -1;
     }
     sched->io_loop = loop;
     sched->co_count--;
-    return sched;
+    return 0;
 }
 
 CO_PUBDEF void co_sched_free(co_sched_t *sched) {
@@ -411,20 +419,14 @@ CO_PUBDEF void co_sched_free(co_sched_t *sched) {
         free(dead);
     }
 
-    io_uring_t* ring = &sched->io_uring;
-    if (ring->ring_fd >= 0) close(ring->ring_fd);
-    if (ring->sq_ptr) munmap(ring->sq_ptr, ring->sring_sz);
-    if (ring->cq_ptr && ring->cq_ptr != ring->sq_ptr)
-        munmap(ring->cq_ptr, ring->cring_sz);
-    if (ring->sqes) munmap(ring->sqes, ring->sqes_sz);
-
-    free(sched);
+    io_uring_close(&sched->io_uring);
 }
 
 CO_PUBDEF co_t *co_sched_spawn(co_sched_t *sched, co_fn fn, void *arg) {
     if (!sched) return NULL;
-    co_t *coro = co_new(fn, arg, sched->stack_size);
-    if (!coro) return NULL;
+    co_t *coro = calloc(1, sizeof(*coro));
+    int r = co_init(coro, fn, arg, sched->stack_size);
+    if (r!=0) return NULL;
     coro->sched=sched;
 
     sched->co_count++;

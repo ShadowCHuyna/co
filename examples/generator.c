@@ -9,10 +9,11 @@ void generator(int* count) {
 }
 
 int main() {
-    co_t* coro = co_new((co_fn)generator, &(int){5}, 0);
+    co_t coro; 
+    co_init(&coro, (co_fn)generator, &(int){5}, 0);
     
-    while (co_resume(coro) == CORO_YIELDED) {
-        int out = *(int*)co_yielded_value(coro);
+    while (co_resume(&coro) == CORO_YIELDED) {
+        int out = *(int*)co_yielded_value(&coro);
         printf("generated out: %d\n", out);
     }
 
