@@ -1,6 +1,7 @@
-#include <stdio.h>
+#define CO_IMPLEMENTATION
+#include "co.h"
 
-#include "coro.h"
+#include <stdio.h>
 
 void co_1() {
     for (int i = 0; i < 5; i++) {

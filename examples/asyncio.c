@@ -1,8 +1,9 @@
+#define CO_IMPLEMENTATION
+#include "co.h"
+
 #include <fcntl.h>
 #include <stdio.h>
 #include <unistd.h>
-
-#include "coro.h"
 
 #define BUFF_SIZE 1024
 

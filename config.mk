@@ -1,4 +1,4 @@
-LIB_NAME        = plib
+LIB_NAME        = co
 
 CC = gcc
 AR = ar 
@@ -30,13 +30,8 @@ CFLAGS_UB_SAFE  ?= -fwrapv -fno-strict-overflow -fno-strict-aliasing -fno-delete
 LDFLAGS         = 
 CFLAGS          = $(CFLAGS_STD) $(CFLAGS_DEBUG) $(OPTIMIZE) $(CFLAGS_UB_SAFE) -Wall -Wextra -fPIC $(LDFLAGS)
 
-# Library configuration
-BUILD_SHARED    ?= 1
-BUILD_STATIC    ?= 1
-
 # Directories
-SRC_DIR         = src
-INC_DIR         = include
+INC_DIR         = .
 BUILD_DIR       = build
 OBJ_DIR         = $(BUILD_DIR)/obj
 BIN_DIR         = $(BUILD_DIR)/bin

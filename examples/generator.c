@@ -1,6 +1,7 @@
-#include <stdio.h>
+#define CO_IMPLEMENTATION
+#include "co.h"
 
-#include "coro.h"
+#include <stdio.h>
 
 void generator(int* count) {
     for (int i = 0; i < *count; i++)
