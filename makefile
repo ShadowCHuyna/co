@@ -5,10 +5,12 @@ SHARED_LIB      = $(LIB_PLATFORM_DIR)/lib/lib$(LIB_NAME).so
 EXE_EXT     ?=
 
 ifeq ($(PLATFORM),macos)
+	$(error unsupported)
     SHARED_LIB  = $(LIB_PLATFORM_DIR)/lib/lib$(LIB_NAME).dylib
 endif
 
 ifeq ($(PLATFORM),windows)
+	$(error unsupported)
     SHARED_LIB  = $(LIB_PLATFORM_DIR)/lib/$(LIB_NAME).dll
     STATIC_LIB  = $(LIB_PLATFORM_DIR)/lib/lib$(LIB_NAME).a
 	EXE_EXT     ?= .exe

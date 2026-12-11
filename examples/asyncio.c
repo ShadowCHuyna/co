@@ -6,40 +6,40 @@
 
 #define BUFF_SIZE 1024
 
-void coro_1(char* file_pth) {
+void co_1(char* file_pth) {
     int fd = open(file_pth, O_RDONLY);
     if (fd < 0) { perror("open err"); return; }
     char buf[BUFF_SIZE];
-    printf("============ coro_1: start async_read ============\n");
-    int r = async_read(fd, buf, BUFF_SIZE-1);
-    printf("============ coro_1: end async_read ============\n");
-    if (r < 0) { perror("async_read coro_1"); close(fd); return; }
+    printf("============ co_1: start co_read ============\n");
+    int r = co_read(fd, buf, BUFF_SIZE-1);
+    printf("============ co_1: end co_read ============\n");
+    if (r < 0) { perror("co_read co_1"); close(fd); return; }
     buf[r] = 0;
-    printf("coro_1\nr: %d\nbuf: %s\n", r, buf);
-    async_close(fd);
+    printf("co_1\nr: %d\nbuf: %s\n", r, buf);
+    co_close(fd);
 }
 
-void coro_2(char* file_pth) {
+void co_2(char* file_pth) {
     int fd = open(file_pth, O_RDONLY);
     if (fd < 0) { perror("open err"); return; }
     char buf[BUFF_SIZE];
-    printf("============ coro_2: start async_read ============\n");
-    int r = async_read(fd, buf, BUFF_SIZE-1);
-    printf("============ coro_2: end async_read ============\n");
-    if (r < 0) { perror("async_read coro_2"); close(fd); return; }
+    printf("============ co_2: start co_read ============\n");
+    int r = co_read(fd, buf, BUFF_SIZE-1);
+    printf("============ co_2: end co_read ============\n");
+    if (r < 0) { perror("co_read co_2"); close(fd); return; }
     buf[r] = 0;
-    printf("coro_2\nr: %d\nbuf: %s\n", r, buf);
-    async_close(fd);
+    printf("co_2\nr: %d\nbuf: %s\n", r, buf);
+    co_close(fd);
 }
 
 int main() {
-    coro_sched_t* sched = coro_sched_new(0);
+    co_sched_t* sched = co_sched_new(0);
 
-    coro_spawn(sched, (coro_fn)coro_1, "README.md");
-    coro_spawn(sched, (coro_fn)coro_2, ".gitignore");
+    co_sched_spawn(sched, (co_fn)co_1, "README.md");
+    co_sched_spawn(sched, (co_fn)co_2, ".gitignore");
 
-    coro_sched_run(sched);
+    co_sched_run(sched);
 
-    coro_sched_free(sched);
+    co_sched_free(sched);
     return 0;
 }

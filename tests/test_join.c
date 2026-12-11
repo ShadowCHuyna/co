@@ -13,7 +13,7 @@ static int child_finished[3];
 static void child_coro(void *arg) {
     child_arg *ca = arg;
     for (int i = 0; i < ca->yields; i++)
-        coro_yield();
+        co_yield();
     child_finished[ca->id] = 1;
 }
 
@@ -22,8 +22,8 @@ static int join_rc;
 static void join_parent(void *arg) {
     (void)arg;
     child_arg ca = { .yields = 3, .id = 0 };
-    coro_t *c = coro_spawn(test_sched, child_coro, &ca);
-    join_rc = coro_join(c);
+    co_t *c = co_sched_spawn(test_sched, child_coro, &ca);
+    join_rc = co_join(c);
 }
 
 START_TEST(test_join) {
@@ -40,13 +40,13 @@ static child_arg join_all_args[3];
 
 static void join_all_parent(void *arg) {
     (void)arg;
-    coro_t *cs[3];
+    co_t *cs[3];
     for (int i = 0; i < 3; i++) {
         join_all_args[i].yields = i + 1;
         join_all_args[i].id = i;
-        cs[i] = coro_spawn(test_sched, child_coro, &join_all_args[i]);
+        cs[i] = co_sched_spawn(test_sched, child_coro, &join_all_args[i]);
     }
-    join_all_rc = coro_join_all(cs, 3);
+    join_all_rc = co_join_all(cs, 3);
 }
 
 START_TEST(test_join_all) {
@@ -66,13 +66,13 @@ static void join_any_parent(void *arg) {
     (void)arg;
     child_arg slow = { .yields = 20, .id = 0 };
     child_arg fast = { .yields = 1, .id = 1 };
-    coro_t *cs[2] = {
-        coro_spawn(test_sched, child_coro, &slow),
-        coro_spawn(test_sched, child_coro, &fast)
+    co_t *cs[2] = {
+        co_sched_spawn(test_sched, child_coro, &slow),
+        co_sched_spawn(test_sched, child_coro, &fast)
     };
-    join_any_idx = coro_join_any(cs, 2);
-    coro_join(cs[0]);
-    coro_join(cs[1]);
+    join_any_idx = co_join_any(cs, 2);
+    co_join(cs[0]);
+    co_join(cs[1]);
 }
 
 START_TEST(test_join_any) {
@@ -89,10 +89,10 @@ END_TEST
 static void join_dead_parent(void *arg) {
     (void)arg;
     child_arg ca = { .yields = 0, .id = 2 };
-    coro_t *c = coro_spawn(test_sched, child_coro, &ca);
+    co_t *c = co_sched_spawn(test_sched, child_coro, &ca);
     for (int i = 0; i < 5; i++)
-        coro_yield();
-    join_rc = coro_join(c);
+        co_yield();
+    join_rc = co_join(c);
 }
 
 START_TEST(test_join_already_dead) {
@@ -106,7 +106,7 @@ END_TEST
 
 static void join_self_parent(void *arg) {
     (void)arg;
-    join_rc = coro_join(coro_self());
+    join_rc = co_join(co_self());
 }
 
 START_TEST(test_join_self_invalid) {
@@ -118,7 +118,7 @@ END_TEST
 
 static void join_null_parent(void *arg) {
     (void)arg;
-    join_rc = coro_join(NULL);
+    join_rc = co_join(NULL);
 }
 
 START_TEST(test_join_null_invalid) {

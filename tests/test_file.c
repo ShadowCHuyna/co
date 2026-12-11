@@ -28,11 +28,11 @@ static void write_read_coro(void *arg) {
     c->rc[0] = fd;
     if (fd < 0) return;
 
-    c->rc[1] = async_write(fd, "hello", 5);
+    c->rc[1] = co_write(fd, "hello", 5);
     lseek(fd, 0, SEEK_SET);
-    c->rc[2] = async_read(fd, c->buf, 5);
-    c->rc[3] = async_pread(fd, c->buf2, 5, 0);
-    c->rc[4] = async_close(fd);
+    c->rc[2] = co_read(fd, c->buf, 5);
+    c->rc[3] = co_pread(fd, c->buf2, 5, 0);
+    c->rc[4] = co_close(fd);
 }
 
 START_TEST(test_write_read) {
@@ -60,10 +60,10 @@ static void pwrite_pread_coro(void *arg) {
     c->rc[0] = fd;
     if (fd < 0) return;
 
-    c->rc[1] = async_pwrite(fd, "WORLD", 5, 10);
-    c->rc[2] = async_pread(fd, c->buf, 5, 10);
-    c->rc[3] = async_fsync(fd, 0);
-    c->rc[4] = async_close(fd);
+    c->rc[1] = co_pwrite(fd, "WORLD", 5, 10);
+    c->rc[2] = co_pread(fd, c->buf, 5, 10);
+    c->rc[3] = co_fsync(fd, 0);
+    c->rc[4] = co_close(fd);
 }
 
 START_TEST(test_pwrite_pread) {
@@ -99,9 +99,9 @@ static void vectors_coro(void *arg) {
         { .iov_base = c->buf + 2, .iov_len = 2 }
     };
 
-    c->rc[1] = async_writev(fd, wv, 2, 0);
-    c->rc[2] = async_readv(fd, rv, 2, 0);
-    c->rc[3] = async_close(fd);
+    c->rc[1] = co_writev(fd, wv, 2, 0);
+    c->rc[2] = co_readv(fd, rv, 2, 0);
+    c->rc[3] = co_close(fd);
 }
 
 START_TEST(test_vectors) {
@@ -127,8 +127,8 @@ static void close_error_coro(void *arg) {
     c->rc[0] = fd;
     if (fd < 0) return;
 
-    c->rc[1] = async_close(fd);
-    c->rc[2] = async_pread(fd, c->buf, 1, 0);
+    c->rc[1] = co_close(fd);
+    c->rc[2] = co_pread(fd, c->buf, 1, 0);
 }
 
 START_TEST(test_close_then_io) {

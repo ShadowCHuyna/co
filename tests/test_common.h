@@ -4,8 +4,8 @@
 #include <check.h>
 #include "coro.h"
 
-extern coro_sched_t *test_sched;
+extern co_sched_t *test_sched;
 
-void test_run(coro_fn fn, void *arg);
+void test_run(co_fn fn, void *arg);
 
 #endif

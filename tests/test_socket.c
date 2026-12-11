@@ -32,38 +32,38 @@ typedef struct sock_ctx {
 
 static void socket_server(void *arg) {
     sock_ctx *c = arg;
-    c->afd = async_accept(c->lfd, NULL, NULL);
+    c->afd = co_accept(c->lfd, NULL, NULL);
     if (c->afd < 0) return;
 
-    c->rc_recv = async_recv(c->afd, c->srv_buf, 5, 0);
+    c->rc_recv = co_recv(c->afd, c->srv_buf, 5, 0);
 
     struct iovec iov = { .iov_base = (void *)"world", .iov_len = 5 };
     struct msghdr mh = { .msg_iov = &iov, .msg_iovlen = 1 };
-    c->rc_sendmsg = async_sendmsg(c->afd, &mh, 0);
+    c->rc_sendmsg = co_sendmsg(c->afd, &mh, 0);
 
-    c->rc_shutdown_srv = async_shutdown(c->afd, SHUT_RDWR);
-    c->rc_close_srv = async_close(c->afd);
+    c->rc_shutdown_srv = co_shutdown(c->afd, SHUT_RDWR);
+    c->rc_close_srv = co_close(c->afd);
 }
 
 static void socket_client(void *arg) {
     sock_ctx *c = arg;
-    c->cfd = async_socket(AF_INET, SOCK_STREAM, 0);
+    c->cfd = co_socket(AF_INET, SOCK_STREAM, 0);
     if (c->cfd < 0) return;
 
-    c->rc_connect = async_connect(c->cfd, (struct sockaddr *)&c->addr, sizeof(c->addr));
-    c->rc_send = async_send(c->cfd, "hello", 5, 0);
+    c->rc_connect = co_connect(c->cfd, (struct sockaddr *)&c->addr, sizeof(c->addr));
+    c->rc_send = co_send(c->cfd, "hello", 5, 0);
 
     struct iovec iov = { .iov_base = c->cli_buf, .iov_len = 5 };
     struct msghdr mh = { .msg_iov = &iov, .msg_iovlen = 1 };
-    c->rc_recvmsg = async_recvmsg(c->cfd, &mh, 0);
+    c->rc_recvmsg = co_recvmsg(c->cfd, &mh, 0);
 
-    c->rc_shutdown_cli = async_shutdown(c->cfd, SHUT_RDWR);
-    c->rc_close_cli = async_close(c->cfd);
+    c->rc_shutdown_cli = co_shutdown(c->cfd, SHUT_RDWR);
+    c->rc_close_cli = co_close(c->cfd);
 }
 
 static void socket_parent(void *arg) {
     sock_ctx *c = arg;
-    c->rc_socket = async_socket(AF_INET, SOCK_STREAM, 0);
+    c->rc_socket = co_socket(AF_INET, SOCK_STREAM, 0);
     c->lfd = c->rc_socket;
     if (c->lfd < 0) return;
 
@@ -78,11 +78,11 @@ static void socket_parent(void *arg) {
     if (c->rc_bind != 0 || c->rc_listen != 0 || c->rc_getsockname != 0)
         return;
 
-    coro_t *srv = coro_spawn(test_sched, socket_server, c);
-    coro_t *cli = coro_spawn(test_sched, socket_client, c);
-    coro_t *all[2] = { srv, cli };
-    c->rc_join = coro_join_all(all, 2);
-    c->rc_close_lfd = async_close(c->lfd);
+    co_t *srv = co_sched_spawn(test_sched, socket_server, c);
+    co_t *cli = co_sched_spawn(test_sched, socket_client, c);
+    co_t *all[2] = { srv, cli };
+    c->rc_join = co_join_all(all, 2);
+    c->rc_close_lfd = co_close(c->lfd);
 }
 
 START_TEST(test_tcp_exchange) {

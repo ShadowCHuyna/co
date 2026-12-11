@@ -22,7 +22,7 @@ static long now_ms(void) {
 static void sleep_coro(void *arg) {
     event_ctx *c = arg;
     long start = now_ms();
-    c->rc = async_sleep_ms(80);
+    c->rc = co_sleep_ms(80);
     c->elapsed_ms = now_ms() - start;
 }
 
@@ -37,7 +37,7 @@ END_TEST
 static void poll_timeout_coro(void *arg) {
     event_ctx *c = arg;
     long start = now_ms();
-    c->rc = async_poll(c->p[0], POLLIN, 50);
+    c->rc = co_poll(c->p[0], POLLIN, 50);
     c->elapsed_ms = now_ms() - start;
 }
 
@@ -55,9 +55,9 @@ END_TEST
 static void poll_ready_coro(void *arg) {
     event_ctx *c = arg;
     char ch = 0;
-    c->rc = async_poll(c->p[0], POLLIN, 1000);
+    c->rc = co_poll(c->p[0], POLLIN, 1000);
     if (c->rc == POLLIN)
-        c->read_rc = async_read(c->p[0], &ch, 1);
+        c->read_rc = co_read(c->p[0], &ch, 1);
     if (c->read_rc == 1 && ch == 'z')
         c->join_rc = 1;
 }
@@ -78,16 +78,16 @@ END_TEST
 static void cancel_target(void *arg) {
     event_ctx *c = arg;
     char ch;
-    c->read_rc = async_read(c->p[0], &ch, 1);
+    c->read_rc = co_read(c->p[0], &ch, 1);
 }
 
 static void cancel_parent(void *arg) {
     event_ctx *c = arg;
-    coro_t *t = coro_spawn(test_sched, cancel_target, c);
-    coro_yield();
-    coro_yield();
-    c->rc = async_cancel(t);
-    c->join_rc = coro_join(t);
+    co_t *t = co_sched_spawn(test_sched, cancel_target, c);
+    co_yield();
+    co_yield();
+    c->rc = co_cancel(t);
+    c->join_rc = co_join(t);
 }
 
 START_TEST(test_cancel) {
@@ -104,7 +104,7 @@ END_TEST
 
 static void cancel_null_coro(void *arg) {
     event_ctx *c = arg;
-    c->rc = async_cancel(NULL);
+    c->rc = co_cancel(NULL);
 }
 
 START_TEST(test_cancel_null) {

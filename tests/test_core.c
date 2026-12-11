@@ -12,9 +12,9 @@ static void *yield_sent;
 
 static void yielding_coro(void *arg) {
     (void)arg;
-    resume_seen = coro_resumed_value();
+    resume_seen = co_resumed_value();
     yield_sent = resume_seen;
-    coro_yield_v(yield_sent);
+    co_yield_v(yield_sent);
 }
 
 static int ran;
@@ -30,8 +30,8 @@ static int other_ran;
 
 static void stopper_coro(void *arg) {
     stopped_ran = 1;
-    coro_sched_stop((coro_sched_t *)arg);
-    coro_yield();
+    co_sched_stop((co_sched_t *)arg);
+    co_yield();
     stopped_after_yield = 1;
 }
 
@@ -41,10 +41,10 @@ static void other_coro(void *arg) {
 }
 
 START_TEST(test_new_state) {
-    coro_t *c = coro_new(empty_coro, NULL, 0);
+    co_t *c = co_new(empty_coro, NULL, 0);
     ck_assert_ptr_nonnull(c);
-    ck_assert_int_eq(coro_state(c), CORO_NEW);
-    coro_free(c);
+    ck_assert_int_eq(co_state(c), CORO_NEW);
+    co_free(c);
 }
 END_TEST
 
@@ -52,15 +52,15 @@ START_TEST(test_resume_yield_value) {
     resume_seen = NULL;
     yield_sent = NULL;
 
-    coro_t *c = coro_new(yielding_coro, NULL, 0);
+    co_t *c = co_new(yielding_coro, NULL, 0);
     ck_assert_ptr_nonnull(c);
 
-    ck_assert_int_eq(coro_resume_v(c, (void *)(uintptr_t)0x1234), CORO_YIELDED);
+    ck_assert_int_eq(co_resume_v(c, (void *)(uintptr_t)0x1234), CORO_YIELDED);
     ck_assert_ptr_eq(resume_seen, (void *)(uintptr_t)0x1234);
-    ck_assert_ptr_eq(coro_yielded_value(c), (void *)(uintptr_t)0x1234);
-    ck_assert_int_eq(coro_state(c), CORO_SUSPENDED);
+    ck_assert_ptr_eq(co_yielded_value(c), (void *)(uintptr_t)0x1234);
+    ck_assert_int_eq(co_state(c), CORO_SUSPENDED);
 
-    ck_assert_int_eq(coro_resume(c), CORO_OK);
+    ck_assert_int_eq(co_resume(c), CORO_OK);
 }
 END_TEST
 
@@ -76,13 +76,13 @@ START_TEST(test_sched_stop) {
     stopped_after_yield = 0;
     other_ran = 0;
 
-    coro_sched_t *s = coro_sched_new(0);
+    co_sched_t *s = co_sched_new(0);
     ck_assert_ptr_nonnull(s);
-    ck_assert_ptr_nonnull(coro_spawn(s, stopper_coro, s));
-    ck_assert_ptr_nonnull(coro_spawn(s, other_coro, NULL));
+    ck_assert_ptr_nonnull(co_sched_spawn(s, stopper_coro, s));
+    ck_assert_ptr_nonnull(co_sched_spawn(s, other_coro, NULL));
 
-    coro_sched_run(s);
-    coro_sched_free(s);
+    co_sched_run(s);
+    co_sched_free(s);
 
     ck_assert_int_eq(stopped_ran, 1);
     ck_assert_int_eq(stopped_after_yield, 0);
@@ -91,10 +91,10 @@ START_TEST(test_sched_stop) {
 END_TEST
 
 START_TEST(test_sched_run_empty) {
-    coro_sched_t *s = coro_sched_new(0);
+    co_sched_t *s = co_sched_new(0);
     ck_assert_ptr_nonnull(s);
-    coro_sched_run(s);
-    coro_sched_free(s);
+    co_sched_run(s);
+    co_sched_free(s);
 }
 END_TEST
 

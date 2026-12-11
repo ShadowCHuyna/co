@@ -18,124 +18,88 @@
 typedef enum CORO_STATE {
     CORO_NEW       = 0, // создана, ещё не запускалась 
     CORO_RUNNING   = 1, // выполняется 
-    CORO_SUSPENDED = 2, // приостановлена в coro_yield() 
+    CORO_SUSPENDED = 2, // приостановлена в co_yield() 
     CORO_DEAD      = 3  // функция корутины завершилась 
 } CORO_STATE_t;
 
 typedef enum CORO_RESUME_STATUS {
     CORO_OK     =  0, // корутина завершила свою функцию 
-    CORO_YIELDED = 1, // корутина вызвала coro_yield(); значение через coro_value()
+    CORO_YIELDED = 1, // корутина вызвала co_yield(); значение через co_value()
     CORO_ERROR  = -1  // ошибка
 } CORO_RESUME_STATUS_t;
 
-typedef struct coro coro_t;
-typedef void (*coro_fn)(void *arg);
+typedef struct coro co_t;
+typedef void (*co_fn)(void *arg);
 
-coro_t *coro_new(coro_fn fn, void *arg, size_t stack_size);
+co_t *co_new(co_fn fn, void *arg, size_t stack_size);
+void co_free(co_t *coro);
 
-void coro_free(coro_t *coro);
+co_t* co_self(void);
+void* co_resumed_value();
 
-coro_t* coro_self(void);
+CORO_STATE_t co_state(const co_t *coro);
+CORO_RESUME_STATUS_t co_resume(co_t *coro);
+CORO_RESUME_STATUS_t co_resume_v(co_t *coro, void* value);
+void* co_yielded_value(const co_t *coro);
 
-void* coro_resumed_value();
+void co_yield(void);
+void co_yield_v(void* value);
 
-void* coro_yielded_value(const coro_t *coro);
+int co_join(co_t *coro);
+int co_join_all(co_t **coros, size_t n);
+int co_join_any(co_t **coros, size_t n);
 
-CORO_STATE_t coro_state(const coro_t *coro);
+void co_exit(void);
 
-CORO_RESUME_STATUS_t coro_resume(coro_t *coro);
 
-CORO_RESUME_STATUS_t coro_resume_v(coro_t *coro, void* value);
+typedef struct co_sched co_sched_t;
 
-void coro_yield(void);
+co_sched_t *co_sched_new(size_t stack_size);
+void co_sched_free(co_sched_t *sched);
+co_t *co_sched_spawn(co_sched_t *sched, co_fn fn, void *arg);
+void co_sched_run(co_sched_t *sched);
+void co_sched_stop(co_sched_t *sched);
 
-void coro_yield_v(void* value);
+void co_sched_wake(co_t *coro);
+void co_sched_wake_v(co_t *coro, void* value);
+void co_sleep(co_t* coro);
 
-void coro_exit(void);
 
-typedef struct coro_sched coro_sched_t;
+int co_read(int fd, void *buf, size_t nbytes);
+int co_write(int fd, const void *buf, size_t n);
+int co_pread(int fd, void *buf, size_t n, off_t off);
+int co_pwrite(int fd, const void *buf, size_t n, off_t off);
+int co_readv(int fd, const struct iovec *iov, int iovcnt, off_t off);
+int co_writev(int fd, const struct iovec *iov, int iovcnt, off_t off);
+int co_close(int fd);
+int co_fsync(int fd, unsigned flags);
+int co_cancel(co_t *coro);
 
-coro_sched_t *coro_sched_new(size_t stack_size);
+int co_poll(int fd, unsigned events, int timeout_ms);
+int co_sleep_ms(unsigned ms);
 
-void coro_sched_free(coro_sched_t *sched);
+int co_socket(int domain, int type, int protocol);
+int co_accept(int fd, struct sockaddr *addr, socklen_t *addrlen);
+int co_connect(int fd, const struct sockaddr *addr, socklen_t addrlen);
+int co_send(int fd, const void *buf, size_t n, int flags);
+int co_recv(int fd, void *buf, size_t n, int flags);
+int co_sendmsg(int fd, const struct msghdr *msg, unsigned flags);
+int co_recvmsg(int fd, struct msghdr *msg, unsigned flags);
+int co_shutdown(int fd, int how);
 
-coro_t *coro_spawn(coro_sched_t *sched, coro_fn fn, void *arg);
+typedef struct co_mutex_waiter {
+    co_t *coro;
+    struct co_mutex_waiter *next;
+} co_mutex_waiter_t;
 
-void coro_sched_run(coro_sched_t *sched);
+typedef struct co_mutex {
+    co_t *owner;
+    co_mutex_waiter_t *waiters_head;
+    co_mutex_waiter_t *waiters_tail;
+} co_mutex_t;
 
-void coro_wake(coro_t *coro);
-
-void coro_wake_v(coro_t *coro, void* value);
-
-void coro_sleep(coro_t* coro);
-
-// asyncio
-
-int async_read(int fd, void *buf, size_t nbytes);
-
-int async_write(int fd, const void *buf, size_t n);
-
-void coro_sched_stop(coro_sched_t *sched);
-
-int coro_join(coro_t *coro);
-
-int coro_join_all(coro_t **coros, size_t n);
-
-int coro_join_any(coro_t **coros, size_t n);
-
-int async_pread(int fd, void *buf, size_t n, off_t off);
-
-int async_pwrite(int fd, const void *buf, size_t n, off_t off);
-
-int async_readv(int fd, const struct iovec *iov, int iovcnt, off_t off);
-
-int async_writev(int fd, const struct iovec *iov, int iovcnt, off_t off);
-
-int async_close(int fd);
-
-int async_fsync(int fd, unsigned flags);
-
-int async_sleep_ms(unsigned ms);
-
-int async_poll(int fd, unsigned events, int timeout_ms);
-
-int async_cancel(coro_t *coro);
-
-int async_socket(int domain, int type, int protocol);
-
-int async_accept(int fd, struct sockaddr *addr, socklen_t *addrlen);
-
-int async_connect(int fd, const struct sockaddr *addr, socklen_t addrlen);
-
-int async_send(int fd, const void *buf, size_t n, int flags);
-
-int async_recv(int fd, void *buf, size_t n, int flags);
-
-int async_sendmsg(int fd, const struct msghdr *msg, unsigned flags);
-
-int async_recvmsg(int fd, struct msghdr *msg, unsigned flags);
-
-int async_shutdown(int fd, int how);
-
-typedef struct coro_mutex_waiter {
-    coro_t *coro;
-    struct coro_mutex_waiter *next;
-} coro_mutex_waiter_t;
-
-typedef struct coro_mutex {
-    coro_t *owner;
-    coro_mutex_waiter_t *waiters_head;
-    coro_mutex_waiter_t *waiters_tail;
-} coro_mutex_t;
-
-coro_mutex_t *coro_mutex_new(void);
-
-void coro_mutex_free(coro_mutex_t *m);
-
-int coro_mutex_lock(coro_mutex_t *m);
-
-int coro_mutex_unlock(coro_mutex_t *m);
-
-int coro_mutex_try_lock(coro_mutex_t *m);
+int co_mutex_lock(co_mutex_t *m);
+int co_mutex_unlock(co_mutex_t *m);
+int co_mutex_try_lock(co_mutex_t *m);
 
 #endif
