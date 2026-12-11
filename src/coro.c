@@ -9,27 +9,20 @@
 #include <stdio.h>
 #include <sys/mman.h>
 
-typedef struct coro {
-    ucontext_t ctx;
-    ucontext_t parent;
-    char *map;            // mmap (guard-страница + стек)
-    size_t map_size;
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/fs.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/uio.h>
 
-    bool free_pending;
-    CORO_STATE_t state;
-    void* recv; // значение co_resume_v() 
-    void* send; // значение co_yield_v() 
-
-    co_sched_t* sched;
-    bool sleeping;
-    struct coro *prev;
-    struct coro *next;
-
-    size_t inflight;
-
-    struct co_waiter *waiters;
-    struct coro *dead_next;
-} co_t;
+#include <linux/io_uring.h>
+#include <linux/time_types.h>
 
 static __thread co_t* co_current = NULL;
 
@@ -50,9 +43,8 @@ static void co_free_mem(co_t *coro) {
     free(coro);
 }
 
-co_t *co_new(co_fn fn, void *arg, size_t stack_size) {
-    co_t *coro = calloc(1, sizeof(*coro));
-    if (!coro) return NULL;
+int co_init(co_t *coro, co_fn fn, void *arg, size_t stack_size) {
+    if (!coro) return -1;
 
     if (!stack_size) stack_size = CORO_DEFAULT_STACK;
     stack_size = (stack_size + 4095) & ~(size_t)4095;
@@ -63,7 +55,7 @@ co_t *co_new(co_fn fn, void *arg, size_t stack_size) {
 
     if (base == MAP_FAILED) {
         free(coro);
-        return NULL;
+        return -1;
     }
 
     mprotect(base, CORO_GUARD_PAGE, PROT_NONE); /* guard page под стеком */
@@ -75,17 +67,23 @@ co_t *co_new(co_fn fn, void *arg, size_t stack_size) {
     if (getcontext(&coro->ctx) == -1) {
         munmap(base, map_size);
         free(coro);
-        return NULL;
+        return -1;
     }
 
     coro->ctx.uc_stack.ss_sp = base + CORO_GUARD_PAGE;
     coro->ctx.uc_stack.ss_size = stack_size;
     coro->ctx.uc_link = NULL; 
     makecontext(&coro->ctx, (void (*)(void))co_trampoline, 3, coro, fn, arg);
+    return 0;
+}
+
+co_t *co_new(co_fn fn, void *arg, size_t stack_size) {
+    co_t *coro = calloc(1, sizeof(*coro));
+    if(co_init(coro, fn, arg, stack_size)!=0) return NULL;
     return coro;
 }
 
-void co_free(co_t *coro) {
+void co_destroy(co_t *coro) {
     if (!coro) return;
     if (co_current == coro) {
         coro->free_pending = true;
@@ -156,7 +154,7 @@ void co_exit(void) {
     }
     coro->state = CORO_DEAD;
     co_sched_wake_joiners(coro);
-    co_free(coro);
+    co_destroy(coro);
     co_current = NULL;
     swapcontext(&coro->ctx, &coro->parent);
 }
@@ -336,27 +334,6 @@ void co_sleep(co_t* coro) {
     co_yield();
 }
 
-// ============== async ==============
-
-#include <errno.h>
-#include <fcntl.h>
-#include <linux/fs.h>
-#include <stdatomic.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/ioctl.h>
-#include <sys/mman.h>
-#include <sys/socket.h>
-#include <sys/stat.h>
-#include <sys/syscall.h>
-#include <sys/uio.h>
-#include <unistd.h>
-
-#include <linux/io_uring.h>
-#include <linux/time_types.h>
-
 #define io_uring_smp_store_release(p, v) \
     atomic_store_explicit((_Atomic typeof(*(p)) *)(p), (v), memory_order_release)
 
@@ -526,28 +503,6 @@ static void co_io_uring_loop(void* arg) {
     }
 }
 
-static int co_io_wait(struct io_uring_sqe sqe);
-
-int co_read(int fd, void *buf, size_t nbytes) {
-    struct io_uring_sqe sqe = {};
-    sqe.opcode = IORING_OP_READ;
-    sqe.fd = fd;
-    sqe.addr = (unsigned long)buf;
-    sqe.len = nbytes;
-    sqe.off = (__u64)-1;
-    return co_io_wait(sqe);
-}
-
-int co_write(int fd, const void *buf, size_t n) {
-    struct io_uring_sqe sqe = {};
-    sqe.opcode = IORING_OP_WRITE;
-    sqe.fd = fd;
-    sqe.addr = (unsigned long)buf;
-    sqe.len = n;
-    sqe.off = (__u64)-1;
-    return co_io_wait(sqe);
-}
-
 typedef struct co_waiter {
     co_t *coro;
     co_t *target;
@@ -666,6 +621,26 @@ static int co_io_wait(struct io_uring_sqe sqe) {
     if (rc < 0) return rc;
     co_sleep(co_current);
     return (int)(intptr_t)co_resumed_value();
+}
+
+int co_read(int fd, void *buf, size_t nbytes) {
+    struct io_uring_sqe sqe = {};
+    sqe.opcode = IORING_OP_READ;
+    sqe.fd = fd;
+    sqe.addr = (unsigned long)buf;
+    sqe.len = nbytes;
+    sqe.off = (__u64)-1;
+    return co_io_wait(sqe);
+}
+
+int co_write(int fd, const void *buf, size_t n) {
+    struct io_uring_sqe sqe = {};
+    sqe.opcode = IORING_OP_WRITE;
+    sqe.fd = fd;
+    sqe.addr = (unsigned long)buf;
+    sqe.len = n;
+    sqe.off = (__u64)-1;
+    return co_io_wait(sqe);
 }
 
 int co_pread(int fd, void *buf, size_t n, off_t off) {

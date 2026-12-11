@@ -5,6 +5,7 @@
 #include <sys/types.h>
 #include <sys/uio.h>
 #include <sys/socket.h>
+#include <ucontext.h>
 
 #ifndef CORO_DEFAULT_STACK
     #define CORO_DEFAULT_STACK (256u * 1024u)
@@ -25,14 +26,38 @@ typedef enum CORO_STATE {
 typedef enum CORO_RESUME_STATUS {
     CORO_OK     =  0, // корутина завершила свою функцию 
     CORO_YIELDED = 1, // корутина вызвала co_yield(); значение через co_value()
-    CORO_ERROR  = -1  // ошибка
+    CORO_ERROR  = -1
 } CORO_RESUME_STATUS_t;
 
-typedef struct coro co_t;
+typedef struct co_sched co_sched_t;
+typedef struct co {
+    ucontext_t ctx;
+    ucontext_t parent;
+    char *map;            // mmap (guard-страница + стек)
+    size_t map_size;
+
+    bool free_pending;
+    CORO_STATE_t state;
+    void* recv; // значение переданное co_resume_v() 
+    void* send; // значение переданное co_yield_v() 
+
+    co_sched_t* sched;
+    bool sleeping;
+    struct co *prev;
+    struct co *next;
+
+    size_t inflight;
+
+    struct co_waiter *waiters;
+    struct co *dead_next;
+} co_t;
+
 typedef void (*co_fn)(void *arg);
 
 co_t *co_new(co_fn fn, void *arg, size_t stack_size);
-void co_free(co_t *coro);
+int co_init(co_t *coro, co_fn fn, void *arg, size_t stack_size);
+
+void co_destroy(co_t *coro);
 
 co_t* co_self(void);
 void* co_resumed_value();
@@ -51,8 +76,6 @@ int co_join_any(co_t **coros, size_t n);
 
 void co_exit(void);
 
-
-typedef struct co_sched co_sched_t;
 
 co_sched_t *co_sched_new(size_t stack_size);
 void co_sched_free(co_sched_t *sched);

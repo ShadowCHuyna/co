@@ -44,7 +44,7 @@ START_TEST(test_new_state) {
     co_t *c = co_new(empty_coro, NULL, 0);
     ck_assert_ptr_nonnull(c);
     ck_assert_int_eq(co_state(c), CORO_NEW);
-    co_free(c);
+    co_destroy(c);
 }
 END_TEST
 
