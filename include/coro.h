@@ -1,5 +1,5 @@
-#ifndef CORO_H_
-#define CORO_H_
+#ifndef CO_H_
+#define CO_H_
 
 #include <stddef.h>
 #include <sys/types.h>
@@ -16,6 +16,15 @@
 #ifndef IO_URING_QUEUE_DEPTH
     #define IO_URING_QUEUE_DEPTH 128
 #endif
+
+#ifndef CO_PUBDEF
+    #ifdef __cplusplus
+        #define HT_PUBDEF extern "C"
+    #else
+        #define CO_PUBDEF extern
+    #endif
+#endif
+
 typedef enum CORO_STATE {
     CORO_NEW       = 0, // создана, ещё не запускалась 
     CORO_RUNNING   = 1, // выполняется 
@@ -54,61 +63,61 @@ typedef struct co {
 
 typedef void (*co_fn)(void *arg);
 
-co_t *co_new(co_fn fn, void *arg, size_t stack_size);
-int co_init(co_t *coro, co_fn fn, void *arg, size_t stack_size);
+CO_PUBDEF co_t *co_new(co_fn fn, void *arg, size_t stack_size);
+CO_PUBDEF int co_init(co_t *coro, co_fn fn, void *arg, size_t stack_size);
 
-void co_destroy(co_t *coro);
+CO_PUBDEF void co_destroy(co_t *coro);
 
-co_t* co_self(void);
-void* co_resumed_value();
+CO_PUBDEF co_t* co_self(void);
+CO_PUBDEF void* co_resumed_value();
 
-CORO_STATE_t co_state(const co_t *coro);
-CORO_RESUME_STATUS_t co_resume(co_t *coro);
-CORO_RESUME_STATUS_t co_resume_v(co_t *coro, void* value);
-void* co_yielded_value(const co_t *coro);
+CO_PUBDEF CORO_STATE_t co_state(const co_t *coro);
+CO_PUBDEF CORO_RESUME_STATUS_t co_resume(co_t *coro);
+CO_PUBDEF CORO_RESUME_STATUS_t co_resume_v(co_t *coro, void* value);
+CO_PUBDEF void* co_yielded_value(const co_t *coro);
 
-void co_yield(void);
-void co_yield_v(void* value);
+CO_PUBDEF void co_yield(void);
+CO_PUBDEF void co_yield_v(void* value);
 
-int co_join(co_t *coro);
-int co_join_all(co_t **coros, size_t n);
-int co_join_any(co_t **coros, size_t n);
+CO_PUBDEF int co_join(co_t *coro);
+CO_PUBDEF int co_join_all(co_t **coros, size_t n);
+CO_PUBDEF int co_join_any(co_t **coros, size_t n);
 
-void co_exit(void);
-
-
-co_sched_t *co_sched_new(size_t stack_size);
-void co_sched_free(co_sched_t *sched);
-co_t *co_sched_spawn(co_sched_t *sched, co_fn fn, void *arg);
-void co_sched_run(co_sched_t *sched);
-void co_sched_stop(co_sched_t *sched);
-
-void co_sched_wake(co_t *coro);
-void co_sched_wake_v(co_t *coro, void* value);
-void co_sleep(co_t* coro);
+CO_PUBDEF void co_exit(void);
 
 
-int co_read(int fd, void *buf, size_t nbytes);
-int co_write(int fd, const void *buf, size_t n);
-int co_pread(int fd, void *buf, size_t n, off_t off);
-int co_pwrite(int fd, const void *buf, size_t n, off_t off);
-int co_readv(int fd, const struct iovec *iov, int iovcnt, off_t off);
-int co_writev(int fd, const struct iovec *iov, int iovcnt, off_t off);
-int co_close(int fd);
-int co_fsync(int fd, unsigned flags);
-int co_cancel(co_t *coro);
+CO_PUBDEF co_sched_t *co_sched_new(size_t stack_size);
+CO_PUBDEF void co_sched_free(co_sched_t *sched);
+CO_PUBDEF co_t *co_sched_spawn(co_sched_t *sched, co_fn fn, void *arg);
+CO_PUBDEF void co_sched_run(co_sched_t *sched);
+CO_PUBDEF void co_sched_stop(co_sched_t *sched);
 
-int co_poll(int fd, unsigned events, int timeout_ms);
-int co_sleep_ms(unsigned ms);
+CO_PUBDEF void co_sched_wake(co_t *coro);
+CO_PUBDEF void co_sched_wake_v(co_t *coro, void* value);
+CO_PUBDEF void co_sleep(co_t* coro);
 
-int co_socket(int domain, int type, int protocol);
-int co_accept(int fd, struct sockaddr *addr, socklen_t *addrlen);
-int co_connect(int fd, const struct sockaddr *addr, socklen_t addrlen);
-int co_send(int fd, const void *buf, size_t n, int flags);
-int co_recv(int fd, void *buf, size_t n, int flags);
-int co_sendmsg(int fd, const struct msghdr *msg, unsigned flags);
-int co_recvmsg(int fd, struct msghdr *msg, unsigned flags);
-int co_shutdown(int fd, int how);
+
+CO_PUBDEF int co_read(int fd, void *buf, size_t nbytes);
+CO_PUBDEF int co_write(int fd, const void *buf, size_t n);
+CO_PUBDEF int co_pread(int fd, void *buf, size_t n, off_t off);
+CO_PUBDEF int co_pwrite(int fd, const void *buf, size_t n, off_t off);
+CO_PUBDEF int co_readv(int fd, const struct iovec *iov, int iovcnt, off_t off);
+CO_PUBDEF int co_writev(int fd, const struct iovec *iov, int iovcnt, off_t off);
+CO_PUBDEF int co_close(int fd);
+CO_PUBDEF int co_fsync(int fd, unsigned flags);
+CO_PUBDEF int co_cancel(co_t *coro);
+
+CO_PUBDEF int co_poll(int fd, unsigned events, int timeout_ms);
+CO_PUBDEF int co_sleep_ms(unsigned ms);
+
+CO_PUBDEF int co_socket(int domain, int type, int protocol);
+CO_PUBDEF int co_accept(int fd, struct sockaddr *addr, socklen_t *addrlen);
+CO_PUBDEF int co_connect(int fd, const struct sockaddr *addr, socklen_t addrlen);
+CO_PUBDEF int co_send(int fd, const void *buf, size_t n, int flags);
+CO_PUBDEF int co_recv(int fd, void *buf, size_t n, int flags);
+CO_PUBDEF int co_sendmsg(int fd, const struct msghdr *msg, unsigned flags);
+CO_PUBDEF int co_recvmsg(int fd, struct msghdr *msg, unsigned flags);
+CO_PUBDEF int co_shutdown(int fd, int how);
 
 typedef struct co_mutex_waiter {
     co_t *coro;
@@ -121,8 +130,8 @@ typedef struct co_mutex {
     co_mutex_waiter_t *waiters_tail;
 } co_mutex_t;
 
-int co_mutex_lock(co_mutex_t *m);
-int co_mutex_unlock(co_mutex_t *m);
-int co_mutex_try_lock(co_mutex_t *m);
+CO_PUBDEF int co_mutex_lock(co_mutex_t *m);
+CO_PUBDEF int co_mutex_unlock(co_mutex_t *m);
+CO_PUBDEF int co_mutex_try_lock(co_mutex_t *m);
 
 #endif

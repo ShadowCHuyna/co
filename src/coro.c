@@ -1,10 +1,8 @@
 #define _GNU_SOURCE
 
 #include "coro.h"
-#include <stddef.h>
 #include <unistd.h>
 
-#include <ucontext.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <sys/mman.h>
@@ -16,10 +14,8 @@
 #include <stdint.h>
 #include <string.h>
 #include <sys/ioctl.h>
-#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
-#include <sys/uio.h>
 
 #include <linux/io_uring.h>
 #include <linux/time_types.h>
@@ -43,7 +39,7 @@ static void co_free_mem(co_t *coro) {
     free(coro);
 }
 
-int co_init(co_t *coro, co_fn fn, void *arg, size_t stack_size) {
+CO_PUBDEF int co_init(co_t *coro, co_fn fn, void *arg, size_t stack_size) {
     if (!coro) return -1;
 
     if (!stack_size) stack_size = CORO_DEFAULT_STACK;
@@ -77,13 +73,13 @@ int co_init(co_t *coro, co_fn fn, void *arg, size_t stack_size) {
     return 0;
 }
 
-co_t *co_new(co_fn fn, void *arg, size_t stack_size) {
+CO_PUBDEF co_t *co_new(co_fn fn, void *arg, size_t stack_size) {
     co_t *coro = calloc(1, sizeof(*coro));
     if(co_init(coro, fn, arg, stack_size)!=0) return NULL;
     return coro;
 }
 
-void co_destroy(co_t *coro) {
+CO_PUBDEF void co_destroy(co_t *coro) {
     if (!coro) return;
     if (co_current == coro) {
         coro->free_pending = true;
@@ -92,13 +88,13 @@ void co_destroy(co_t *coro) {
     co_free_mem(coro);
 }
 
-co_t* co_self(void) {
+CO_PUBDEF co_t* co_self(void) {
     return co_current;
 }
 
-CORO_STATE_t co_state(const co_t *coro) { return coro->state; }
+CO_PUBDEF CORO_STATE_t co_state(const co_t *coro) { return coro->state; }
 
-void* co_resumed_value() {
+CO_PUBDEF void* co_resumed_value() {
     if (!co_current) {
         fprintf(stderr, "coro: co_collect_resumed_value() call outside of coroutine\n");
         abort();
@@ -106,12 +102,12 @@ void* co_resumed_value() {
     return co_current->recv;
 }
 
-void* co_yielded_value(const co_t *coro) { return coro->send; }
+CO_PUBDEF void* co_yielded_value(const co_t *coro) { return coro->send; }
 
 
-CORO_RESUME_STATUS_t co_resume(co_t *coro) { return co_resume_v(coro, NULL); }
+CO_PUBDEF CORO_RESUME_STATUS_t co_resume(co_t *coro) { return co_resume_v(coro, NULL); }
 
-CORO_RESUME_STATUS_t co_resume_v(co_t *coro, void* value) {
+CO_PUBDEF CORO_RESUME_STATUS_t co_resume_v(co_t *coro, void* value) {
     if (!coro || coro->state == CORO_DEAD || coro->state == CORO_RUNNING) return CORO_ERROR;
 
     coro->state = CORO_RUNNING;
@@ -131,9 +127,9 @@ CORO_RESUME_STATUS_t co_resume_v(co_t *coro, void* value) {
     return coro->state == CORO_DEAD ? CORO_OK : CORO_YIELDED;
 }
 
-void co_yield(void) { co_yield_v(NULL); }
+CO_PUBDEF void co_yield(void) { co_yield_v(NULL); }
 
-void co_yield_v(void* value) {
+CO_PUBDEF void co_yield_v(void* value) {
     co_t *coro = co_current;
     if (!coro) {
         fprintf(stderr, "coro: co_yield() call outside of coroutine\n");
@@ -146,7 +142,7 @@ void co_yield_v(void* value) {
     if (swapcontext(&coro->ctx, &coro->parent) == -1) abort();
 }
 
-void co_exit(void) {
+CO_PUBDEF void co_exit(void) {
     co_t* coro = co_current;
     if (!coro) {
         fprintf(stderr, "coro: co_exit() call outside of coroutine\n");
@@ -243,7 +239,7 @@ static co_t* sleeping_pop(co_sched_t* sched) {
     return coro;
 }
 
-co_sched_t *co_sched_new(size_t stack_size) {
+CO_PUBDEF co_sched_t *co_sched_new(size_t stack_size) {
     co_sched_t* sched = calloc(1, sizeof(co_sched_t));
     if (!sched) return NULL;
     sched->stack_size = stack_size ? stack_size : CORO_DEFAULT_STACK;
@@ -261,7 +257,7 @@ co_sched_t *co_sched_new(size_t stack_size) {
     return sched;
 }
 
-void co_sched_free(co_sched_t *sched) {
+CO_PUBDEF void co_sched_free(co_sched_t *sched) {
     if (!sched) return;
 
     co_t* coro;
@@ -283,7 +279,7 @@ void co_sched_free(co_sched_t *sched) {
     free(sched);
 }
 
-co_t *co_sched_spawn(co_sched_t *sched, co_fn fn, void *arg) {
+CO_PUBDEF co_t *co_sched_spawn(co_sched_t *sched, co_fn fn, void *arg) {
     if (!sched) return NULL;
     co_t *coro = co_new(fn, arg, sched->stack_size);
     if (!coro) return NULL;
@@ -295,7 +291,7 @@ co_t *co_sched_spawn(co_sched_t *sched, co_fn fn, void *arg) {
     return coro;
 }
 
-void co_sched_run(co_sched_t *sched) {
+CO_PUBDEF void co_sched_run(co_sched_t *sched) {
     if (!sched) return;
     co_t* coro;
     while (!sched->stop && (coro = qpop(sched))) {
@@ -311,16 +307,16 @@ void co_sched_run(co_sched_t *sched) {
     }
 }
 
-void co_sched_wake(co_t *coro) { co_sched_wake_v(coro, NULL); }
+CO_PUBDEF void co_sched_wake(co_t *coro) { co_sched_wake_v(coro, NULL); }
 
-void co_sched_wake_v(co_t *coro, void* value) {
+CO_PUBDEF void co_sched_wake_v(co_t *coro, void* value) {
     if (!coro || !coro->sched || !coro->sleeping) return;
     sleeping_remove(coro->sched, coro);
     coro->recv = value;
     qpush(coro->sched, coro);
 }
 
-void co_sleep(co_t* coro) {
+CO_PUBDEF void co_sleep(co_t* coro) {
     if (coro->sleeping || coro->sched==NULL) return;
     coro->next = NULL;
     coro->prev = coro->sched->sleeping.tail;
@@ -340,12 +336,12 @@ void co_sleep(co_t* coro) {
 #define io_uring_smp_load_acquire(p) \
     atomic_load_explicit((_Atomic typeof(*(p)) *)(p), memory_order_acquire)
 
-int io_uring_setup(unsigned entries, struct io_uring_params *p) {
+CO_PUBDEF int io_uring_setup(unsigned entries, struct io_uring_params *p) {
     int ret = syscall(__NR_io_uring_setup, entries, p);
     return (ret < 0) ? -errno : ret;
 }
 
-int io_uring_enter(int ring_fd, unsigned int to_submit, unsigned int min_complete, unsigned int flags) {
+CO_PUBDEF int io_uring_enter(int ring_fd, unsigned int to_submit, unsigned int min_complete, unsigned int flags) {
     int ret = syscall(__NR_io_uring_enter, ring_fd, to_submit, min_complete, flags, NULL, 0);
     return (ret < 0) ? -errno : ret;
 }
@@ -538,11 +534,11 @@ static void co_sched_wake_joiners(co_t *coro) {
     }
 }
 
-void co_sched_stop(co_sched_t *sched) {
+CO_PUBDEF void co_sched_stop(co_sched_t *sched) {
     if (sched) sched->stop = true;
 }
 
-int co_join(co_t *target) {
+CO_PUBDEF int co_join(co_t *target) {
     if (!co_current || !target || target == co_current) return -EINVAL;
     if (target->state == CORO_DEAD) return 0;
 
@@ -558,7 +554,7 @@ int co_join(co_t *target) {
     return 0;
 }
 
-int co_join_all(co_t **coros, size_t n) {
+CO_PUBDEF int co_join_all(co_t **coros, size_t n) {
     if (!co_current || (!coros && n > 0)) return -EINVAL;
     for (size_t i = 0; i < n; i++) {
         int rc = co_join(coros[i]);
@@ -567,7 +563,7 @@ int co_join_all(co_t **coros, size_t n) {
     return 0;
 }
 
-int co_join_any(co_t **coros, size_t n) {
+CO_PUBDEF int co_join_any(co_t **coros, size_t n) {
     if (!co_current || !coros || n == 0) return -EINVAL;
 
     co_waiter_t *nodes = calloc(n, sizeof(*nodes));
@@ -623,7 +619,7 @@ static int co_io_wait(struct io_uring_sqe sqe) {
     return (int)(intptr_t)co_resumed_value();
 }
 
-int co_read(int fd, void *buf, size_t nbytes) {
+CO_PUBDEF int co_read(int fd, void *buf, size_t nbytes) {
     struct io_uring_sqe sqe = {};
     sqe.opcode = IORING_OP_READ;
     sqe.fd = fd;
@@ -633,7 +629,7 @@ int co_read(int fd, void *buf, size_t nbytes) {
     return co_io_wait(sqe);
 }
 
-int co_write(int fd, const void *buf, size_t n) {
+CO_PUBDEF int co_write(int fd, const void *buf, size_t n) {
     struct io_uring_sqe sqe = {};
     sqe.opcode = IORING_OP_WRITE;
     sqe.fd = fd;
@@ -643,7 +639,7 @@ int co_write(int fd, const void *buf, size_t n) {
     return co_io_wait(sqe);
 }
 
-int co_pread(int fd, void *buf, size_t n, off_t off) {
+CO_PUBDEF int co_pread(int fd, void *buf, size_t n, off_t off) {
     struct io_uring_sqe sqe = {};
     sqe.opcode = IORING_OP_READ;
     sqe.fd = fd;
@@ -653,7 +649,7 @@ int co_pread(int fd, void *buf, size_t n, off_t off) {
     return co_io_wait(sqe);
 }
 
-int co_pwrite(int fd, const void *buf, size_t n, off_t off) {
+CO_PUBDEF int co_pwrite(int fd, const void *buf, size_t n, off_t off) {
     struct io_uring_sqe sqe = {};
     sqe.opcode = IORING_OP_WRITE;
     sqe.fd = fd;
@@ -663,7 +659,7 @@ int co_pwrite(int fd, const void *buf, size_t n, off_t off) {
     return co_io_wait(sqe);
 }
 
-int co_readv(int fd, const struct iovec *iov, int iovcnt, off_t off) {
+CO_PUBDEF int co_readv(int fd, const struct iovec *iov, int iovcnt, off_t off) {
     struct io_uring_sqe sqe = {};
     sqe.opcode = IORING_OP_READV;
     sqe.fd = fd;
@@ -673,7 +669,7 @@ int co_readv(int fd, const struct iovec *iov, int iovcnt, off_t off) {
     return co_io_wait(sqe);
 }
 
-int co_writev(int fd, const struct iovec *iov, int iovcnt, off_t off) {
+CO_PUBDEF int co_writev(int fd, const struct iovec *iov, int iovcnt, off_t off) {
     struct io_uring_sqe sqe = {};
     sqe.opcode = IORING_OP_WRITEV;
     sqe.fd = fd;
@@ -683,14 +679,14 @@ int co_writev(int fd, const struct iovec *iov, int iovcnt, off_t off) {
     return co_io_wait(sqe);
 }
 
-int co_close(int fd) {
+CO_PUBDEF int co_close(int fd) {
     struct io_uring_sqe sqe = {};
     sqe.opcode = IORING_OP_CLOSE;
     sqe.fd = fd;
     return co_io_wait(sqe);
 }
 
-int co_fsync(int fd, unsigned flags) {
+CO_PUBDEF int co_fsync(int fd, unsigned flags) {
     struct io_uring_sqe sqe = {};
     sqe.opcode = IORING_OP_FSYNC;
     sqe.fd = fd;
@@ -741,7 +737,7 @@ static int co_submit_pair(struct io_uring_sqe a, struct io_uring_sqe b) {
     return ret;
 }
 
-int co_sleep_ms(unsigned ms) {
+CO_PUBDEF int co_sleep_ms(unsigned ms) {
     struct __kernel_timespec ts = {
         .tv_sec = (__s64)(ms / 1000),
         .tv_nsec = (__s64)(ms % 1000) * 1000000
@@ -756,7 +752,7 @@ int co_sleep_ms(unsigned ms) {
     return rc;
 }
 
-int co_poll(int fd, unsigned events, int timeout_ms) {
+CO_PUBDEF int co_poll(int fd, unsigned events, int timeout_ms) {
     struct io_uring_sqe poll = {};
     poll.opcode = IORING_OP_POLL_ADD;
     poll.fd = fd;
@@ -795,7 +791,7 @@ int co_poll(int fd, unsigned events, int timeout_ms) {
     return res;
 }
 
-int co_cancel(co_t *coro) {
+CO_PUBDEF int co_cancel(co_t *coro) {
     if (!coro) return -EINVAL;
     size_t n = coro->inflight;
     for (size_t i = 0; i < n; i++) {
@@ -809,7 +805,7 @@ int co_cancel(co_t *coro) {
     return 0;
 }
 
-int co_socket(int domain, int type, int protocol) {
+CO_PUBDEF int co_socket(int domain, int type, int protocol) {
     struct io_uring_sqe sqe = {};
     sqe.opcode = IORING_OP_SOCKET;
     sqe.fd = domain;
@@ -818,7 +814,7 @@ int co_socket(int domain, int type, int protocol) {
     return co_io_wait(sqe);
 }
 
-int co_accept(int fd, struct sockaddr *addr, socklen_t *addrlen) {
+CO_PUBDEF int co_accept(int fd, struct sockaddr *addr, socklen_t *addrlen) {
     struct io_uring_sqe sqe = {};
     sqe.opcode = IORING_OP_ACCEPT;
     sqe.fd = fd;
@@ -827,7 +823,7 @@ int co_accept(int fd, struct sockaddr *addr, socklen_t *addrlen) {
     return co_io_wait(sqe);
 }
 
-int co_connect(int fd, const struct sockaddr *addr, socklen_t addrlen) {
+CO_PUBDEF int co_connect(int fd, const struct sockaddr *addr, socklen_t addrlen) {
     struct io_uring_sqe sqe = {};
     sqe.opcode = IORING_OP_CONNECT;
     sqe.fd = fd;
@@ -836,7 +832,7 @@ int co_connect(int fd, const struct sockaddr *addr, socklen_t addrlen) {
     return co_io_wait(sqe);
 }
 
-int co_send(int fd, const void *buf, size_t n, int flags) {
+CO_PUBDEF int co_send(int fd, const void *buf, size_t n, int flags) {
     struct io_uring_sqe sqe = {};
     sqe.opcode = IORING_OP_SEND;
     sqe.fd = fd;
@@ -846,7 +842,7 @@ int co_send(int fd, const void *buf, size_t n, int flags) {
     return co_io_wait(sqe);
 }
 
-int co_recv(int fd, void *buf, size_t n, int flags) {
+CO_PUBDEF int co_recv(int fd, void *buf, size_t n, int flags) {
     struct io_uring_sqe sqe = {};
     sqe.opcode = IORING_OP_RECV;
     sqe.fd = fd;
@@ -856,7 +852,7 @@ int co_recv(int fd, void *buf, size_t n, int flags) {
     return co_io_wait(sqe);
 }
 
-int co_sendmsg(int fd, const struct msghdr *msg, unsigned flags) {
+CO_PUBDEF int co_sendmsg(int fd, const struct msghdr *msg, unsigned flags) {
     struct io_uring_sqe sqe = {};
     sqe.opcode = IORING_OP_SENDMSG;
     sqe.fd = fd;
@@ -866,7 +862,7 @@ int co_sendmsg(int fd, const struct msghdr *msg, unsigned flags) {
     return co_io_wait(sqe);
 }
 
-int co_recvmsg(int fd, struct msghdr *msg, unsigned flags) {
+CO_PUBDEF int co_recvmsg(int fd, struct msghdr *msg, unsigned flags) {
     struct io_uring_sqe sqe = {};
     sqe.opcode = IORING_OP_RECVMSG;
     sqe.fd = fd;
@@ -876,7 +872,7 @@ int co_recvmsg(int fd, struct msghdr *msg, unsigned flags) {
     return co_io_wait(sqe);
 }
 
-int co_shutdown(int fd, int how) {
+CO_PUBDEF int co_shutdown(int fd, int how) {
     struct io_uring_sqe sqe = {};
     sqe.opcode = IORING_OP_SHUTDOWN;
     sqe.fd = fd;
@@ -884,7 +880,7 @@ int co_shutdown(int fd, int how) {
     return co_io_wait(sqe);
 }
 
-int co_mutex_lock(co_mutex_t *m) {
+CO_PUBDEF int co_mutex_lock(co_mutex_t *m) {
     if (!m) return -EINVAL;
     co_t *self = co_current;
     if (!self) return -EINVAL;
@@ -905,7 +901,7 @@ int co_mutex_lock(co_mutex_t *m) {
     return 0;
 }
 
-int co_mutex_unlock(co_mutex_t *m) {
+CO_PUBDEF int co_mutex_unlock(co_mutex_t *m) {
     if (!m) return -EINVAL;
     co_t *self = co_current;
     if (!self) return -EINVAL;
@@ -923,7 +919,7 @@ int co_mutex_unlock(co_mutex_t *m) {
     return 0;
 }
 
-int co_mutex_try_lock(co_mutex_t *m) {
+CO_PUBDEF int co_mutex_try_lock(co_mutex_t *m) {
     if (!m) return -EINVAL;
     co_t *self = co_current;
     if (!self) return -EINVAL;
