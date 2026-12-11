@@ -1,3 +1,4 @@
+// make example E=echo_client
 #define CO_IMPLEMENTATION
 #include "co.h"
 

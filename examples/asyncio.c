@@ -1,3 +1,4 @@
+// make example E=asyncio
 #define CO_IMPLEMENTATION
 #include "co.h"
 

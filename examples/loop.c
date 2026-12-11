@@ -1,3 +1,4 @@
+// make example E=loop
 #define CO_IMPLEMENTATION
 #include "co.h"
 
