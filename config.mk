@@ -3,7 +3,7 @@ LIB_NAME        = co
 CC = gcc
 AR = ar 
 
-STD             ?= c23
+STD             ?= c11
 CFLAGS_STD      = -std=$(STD)
 
 PLATFORM        ?= linux

@@ -1,7 +1,9 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
 #ifndef CO_H_
 #define CO_H_
-
-#define _GNU_SOURCE
 
 #include <stddef.h>
 #include <sys/types.h>
@@ -22,7 +24,7 @@
 
 #ifndef CO_PUBDEF
     #ifdef __cplusplus
-        #define HT_PUBDEF extern "C"
+        #define CO_PUBDEF extern "C"
     #else
         #define CO_PUBDEF extern
     #endif
@@ -72,7 +74,7 @@ CO_PUBDEF int co_init(co_t *coro, co_fn fn, void *arg, size_t stack_size);
 CO_PUBDEF void co_destroy(co_t *coro);
 
 CO_PUBDEF co_t* co_self(void);
-CO_PUBDEF void* co_resumed_value();
+CO_PUBDEF void* co_resumed_value(void);
 
 CO_PUBDEF CORO_STATE_t co_state(const co_t *coro);
 CO_PUBDEF CORO_RESUME_STATUS_t co_resume(co_t *coro);
@@ -160,7 +162,7 @@ CO_PUBDEF int co_mutex_try_lock(co_mutex_t *m);
 #include <linux/io_uring.h>
 #include <linux/time_types.h>
 
-static __thread co_t* co_current = NULL;
+static _Thread_local co_t* co_current = NULL;
 
 static void co_trampoline(co_t *coro, co_fn fn, void* arg) {
     co_current = coro;
@@ -234,7 +236,7 @@ CO_PUBDEF co_t* co_self(void) {
 
 CO_PUBDEF CORO_STATE_t co_state(const co_t *coro) { return coro->state; }
 
-CO_PUBDEF void* co_resumed_value() {
+CO_PUBDEF void* co_resumed_value(void) {
     if (!co_current) {
         fprintf(stderr, "coro: co_collect_resumed_value() call outside of coroutine\n");
         abort();
@@ -471,10 +473,10 @@ CO_PUBDEF void co_sleep(co_t* coro) {
 }
 
 #define io_uring_smp_store_release(p, v) \
-    atomic_store_explicit((_Atomic typeof(*(p)) *)(p), (v), memory_order_release)
+    atomic_store_explicit((_Atomic unsigned *)(p), (v), memory_order_release)
 
 #define io_uring_smp_load_acquire(p) \
-    atomic_load_explicit((_Atomic typeof(*(p)) *)(p), memory_order_acquire)
+    atomic_load_explicit((_Atomic unsigned *)(p), memory_order_acquire)
 
 CO_PUBDEF int io_uring_setup(unsigned entries, struct io_uring_params *p) {
     int ret = syscall(__NR_io_uring_setup, entries, p);
@@ -616,6 +618,7 @@ static int read_from_cq(struct io_uring_cqe* cqe) {
 }
 
 static void co_io_uring_loop(void* arg) {
+    (void)arg;
     co_sched_t* sched = co_current->sched;
     struct io_uring_cqe cqe = {0};
 
@@ -760,7 +763,7 @@ static int co_io_wait(struct io_uring_sqe sqe) {
 }
 
 CO_PUBDEF int co_read(int fd, void *buf, size_t nbytes) {
-    struct io_uring_sqe sqe = {};
+    struct io_uring_sqe sqe = {0};
     sqe.opcode = IORING_OP_READ;
     sqe.fd = fd;
     sqe.addr = (unsigned long)buf;
@@ -770,7 +773,7 @@ CO_PUBDEF int co_read(int fd, void *buf, size_t nbytes) {
 }
 
 CO_PUBDEF int co_write(int fd, const void *buf, size_t n) {
-    struct io_uring_sqe sqe = {};
+    struct io_uring_sqe sqe = {0};
     sqe.opcode = IORING_OP_WRITE;
     sqe.fd = fd;
     sqe.addr = (unsigned long)buf;
@@ -780,7 +783,7 @@ CO_PUBDEF int co_write(int fd, const void *buf, size_t n) {
 }
 
 CO_PUBDEF int co_pread(int fd, void *buf, size_t n, off_t off) {
-    struct io_uring_sqe sqe = {};
+    struct io_uring_sqe sqe = {0};
     sqe.opcode = IORING_OP_READ;
     sqe.fd = fd;
     sqe.addr = (unsigned long)buf;
@@ -790,7 +793,7 @@ CO_PUBDEF int co_pread(int fd, void *buf, size_t n, off_t off) {
 }
 
 CO_PUBDEF int co_pwrite(int fd, const void *buf, size_t n, off_t off) {
-    struct io_uring_sqe sqe = {};
+    struct io_uring_sqe sqe = {0};
     sqe.opcode = IORING_OP_WRITE;
     sqe.fd = fd;
     sqe.addr = (unsigned long)buf;
@@ -800,7 +803,7 @@ CO_PUBDEF int co_pwrite(int fd, const void *buf, size_t n, off_t off) {
 }
 
 CO_PUBDEF int co_readv(int fd, const struct iovec *iov, int iovcnt, off_t off) {
-    struct io_uring_sqe sqe = {};
+    struct io_uring_sqe sqe = {0};
     sqe.opcode = IORING_OP_READV;
     sqe.fd = fd;
     sqe.addr = (unsigned long)iov;
@@ -810,7 +813,7 @@ CO_PUBDEF int co_readv(int fd, const struct iovec *iov, int iovcnt, off_t off) {
 }
 
 CO_PUBDEF int co_writev(int fd, const struct iovec *iov, int iovcnt, off_t off) {
-    struct io_uring_sqe sqe = {};
+    struct io_uring_sqe sqe = {0};
     sqe.opcode = IORING_OP_WRITEV;
     sqe.fd = fd;
     sqe.addr = (unsigned long)iov;
@@ -820,14 +823,14 @@ CO_PUBDEF int co_writev(int fd, const struct iovec *iov, int iovcnt, off_t off) 
 }
 
 CO_PUBDEF int co_close(int fd) {
-    struct io_uring_sqe sqe = {};
+    struct io_uring_sqe sqe = {0};
     sqe.opcode = IORING_OP_CLOSE;
     sqe.fd = fd;
     return co_io_wait(sqe);
 }
 
 CO_PUBDEF int co_fsync(int fd, unsigned flags) {
-    struct io_uring_sqe sqe = {};
+    struct io_uring_sqe sqe = {0};
     sqe.opcode = IORING_OP_FSYNC;
     sqe.fd = fd;
     sqe.fsync_flags = flags;
@@ -882,7 +885,7 @@ CO_PUBDEF int co_sleep_ms(unsigned ms) {
         .tv_sec = (__s64)(ms / 1000),
         .tv_nsec = (__s64)(ms % 1000) * 1000000
     };
-    struct io_uring_sqe sqe = {};
+    struct io_uring_sqe sqe = {0};
     sqe.opcode = IORING_OP_TIMEOUT;
     sqe.fd = -1;
     sqe.addr = (unsigned long)&ts;
@@ -893,7 +896,7 @@ CO_PUBDEF int co_sleep_ms(unsigned ms) {
 }
 
 CO_PUBDEF int co_poll(int fd, unsigned events, int timeout_ms) {
-    struct io_uring_sqe poll = {};
+    struct io_uring_sqe poll = {0};
     poll.opcode = IORING_OP_POLL_ADD;
     poll.fd = fd;
     poll.poll32_events = events;
@@ -909,7 +912,7 @@ CO_PUBDEF int co_poll(int fd, unsigned events, int timeout_ms) {
     poll.flags = IOSQE_IO_LINK;
     poll.user_data = (__u64)co_current;
 
-    struct io_uring_sqe timeout = {};
+    struct io_uring_sqe timeout = {0};
     timeout.opcode = IORING_OP_LINK_TIMEOUT;
     timeout.fd = -1;
     timeout.addr = (unsigned long)&ts;
@@ -935,7 +938,7 @@ CO_PUBDEF int co_cancel(co_t *coro) {
     if (!coro) return -EINVAL;
     size_t n = coro->inflight;
     for (size_t i = 0; i < n; i++) {
-        struct io_uring_sqe sqe = {};
+        struct io_uring_sqe sqe = {0};
         sqe.opcode = IORING_OP_ASYNC_CANCEL;
         sqe.fd = -1;
         sqe.addr = (unsigned long)coro;
@@ -946,7 +949,7 @@ CO_PUBDEF int co_cancel(co_t *coro) {
 }
 
 CO_PUBDEF int co_socket(int domain, int type, int protocol) {
-    struct io_uring_sqe sqe = {};
+    struct io_uring_sqe sqe = {0};
     sqe.opcode = IORING_OP_SOCKET;
     sqe.fd = domain;
     sqe.off = (__u64)type;
@@ -955,7 +958,7 @@ CO_PUBDEF int co_socket(int domain, int type, int protocol) {
 }
 
 CO_PUBDEF int co_accept(int fd, struct sockaddr *addr, socklen_t *addrlen) {
-    struct io_uring_sqe sqe = {};
+    struct io_uring_sqe sqe = {0};
     sqe.opcode = IORING_OP_ACCEPT;
     sqe.fd = fd;
     sqe.addr = (unsigned long)addr;
@@ -964,7 +967,7 @@ CO_PUBDEF int co_accept(int fd, struct sockaddr *addr, socklen_t *addrlen) {
 }
 
 CO_PUBDEF int co_connect(int fd, const struct sockaddr *addr, socklen_t addrlen) {
-    struct io_uring_sqe sqe = {};
+    struct io_uring_sqe sqe = {0};
     sqe.opcode = IORING_OP_CONNECT;
     sqe.fd = fd;
     sqe.addr = (unsigned long)addr;
@@ -973,7 +976,7 @@ CO_PUBDEF int co_connect(int fd, const struct sockaddr *addr, socklen_t addrlen)
 }
 
 CO_PUBDEF int co_send(int fd, const void *buf, size_t n, int flags) {
-    struct io_uring_sqe sqe = {};
+    struct io_uring_sqe sqe = {0};
     sqe.opcode = IORING_OP_SEND;
     sqe.fd = fd;
     sqe.addr = (unsigned long)buf;
@@ -983,7 +986,7 @@ CO_PUBDEF int co_send(int fd, const void *buf, size_t n, int flags) {
 }
 
 CO_PUBDEF int co_recv(int fd, void *buf, size_t n, int flags) {
-    struct io_uring_sqe sqe = {};
+    struct io_uring_sqe sqe = {0};
     sqe.opcode = IORING_OP_RECV;
     sqe.fd = fd;
     sqe.addr = (unsigned long)buf;
@@ -993,7 +996,7 @@ CO_PUBDEF int co_recv(int fd, void *buf, size_t n, int flags) {
 }
 
 CO_PUBDEF int co_sendmsg(int fd, const struct msghdr *msg, unsigned flags) {
-    struct io_uring_sqe sqe = {};
+    struct io_uring_sqe sqe = {0};
     sqe.opcode = IORING_OP_SENDMSG;
     sqe.fd = fd;
     sqe.addr = (unsigned long)msg;
@@ -1003,7 +1006,7 @@ CO_PUBDEF int co_sendmsg(int fd, const struct msghdr *msg, unsigned flags) {
 }
 
 CO_PUBDEF int co_recvmsg(int fd, struct msghdr *msg, unsigned flags) {
-    struct io_uring_sqe sqe = {};
+    struct io_uring_sqe sqe = {0};
     sqe.opcode = IORING_OP_RECVMSG;
     sqe.fd = fd;
     sqe.addr = (unsigned long)msg;
@@ -1013,7 +1016,7 @@ CO_PUBDEF int co_recvmsg(int fd, struct msghdr *msg, unsigned flags) {
 }
 
 CO_PUBDEF int co_shutdown(int fd, int how) {
-    struct io_uring_sqe sqe = {};
+    struct io_uring_sqe sqe = {0};
     sqe.opcode = IORING_OP_SHUTDOWN;
     sqe.fd = fd;
     sqe.len = how;

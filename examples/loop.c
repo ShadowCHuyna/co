@@ -17,11 +17,11 @@ void co_2() {
     }
 }
 
-int main() {
+int main(void) {
     co_sched_t* sched = co_sched_new(0);
 
-    co_sched_spawn(sched, (co_fn)co_1, nullptr);
-    co_sched_spawn(sched, (co_fn)co_2, nullptr);
+    co_sched_spawn(sched, (co_fn)co_1, NULL);
+    co_sched_spawn(sched, (co_fn)co_2, NULL);
 
     co_sched_run(sched);
 
