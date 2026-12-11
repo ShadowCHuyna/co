@@ -153,7 +153,7 @@ CO_PUBDEF void co_sched_stop(co_sched_t *sched);
 
 CO_PUBDEF void co_sched_wake(co_t *coro);
 CO_PUBDEF void co_sched_wake_v(co_t *coro, void* value);
-CO_PUBDEF void co_sleep(co_t* coro);
+CO_PUBDEF void co_suspend(co_t* coro);
 
 
 CO_PUBDEF int co_read(int fd, void *buf, size_t nbytes);
@@ -478,7 +478,7 @@ CO_PUBDEF void co_sched_wake_v(co_t *coro, void* value) {
     qpush(coro->sched, coro);
 }
 
-CO_PUBDEF void co_sleep(co_t* coro) {
+CO_PUBDEF void co_suspend(co_t* coro) {
     if (coro->sleeping || coro->sched==NULL) return;
     coro->next = NULL;
     coro->prev = coro->sched->sleeping.tail;
@@ -658,6 +658,22 @@ static void co_io_uring_loop(void* arg) {
 
             co_sched_wake_v(coro, (void*)(intptr_t)cqe.res);
         }
+
+        if (!sched->runing.head) {
+            if (sched->io_inflight == 0) break;
+
+            int rc;
+            do {
+                rc = io_uring_enter(sched->io_uring.ring_fd, 0, 1, IORING_ENTER_GETEVENTS);
+            } while (rc == -EINTR && !sched->stop);
+
+            if (rc < 0 && rc != -EINTR) {
+                perror("io_uring_enter");
+                break;
+            }
+            continue;
+        }
+
         co_yield();
     }
 }
@@ -713,7 +729,7 @@ CO_PUBDEF int co_join(co_t *target) {
     };
     target->waiters = &w;
 
-    co_sleep(co_current);
+    co_suspend(co_current);
     return 0;
 }
 
@@ -750,7 +766,7 @@ CO_PUBDEF int co_join_any(co_t **coros, size_t n) {
     }
 
     if (found < 0) {
-        co_sleep(co_current);
+        co_suspend(co_current);
         for (size_t i = 0; i < n; i++) {
             if (nodes[i].done) {
                 found = (int)i;
@@ -778,7 +794,7 @@ CO_PUBDEF int co_join_any(co_t **coros, size_t n) {
 static int co_io_wait(struct io_uring_sqe sqe) {
     int rc = co_submit(sqe);
     if (rc < 0) return rc;
-    co_sleep(co_current);
+    co_suspend(co_current);
     return (int)(intptr_t)co_resumed_value();
 }
 
@@ -948,7 +964,7 @@ CO_PUBDEF int co_poll(int fd, unsigned events, int timeout_ms) {
         return rc;
     }
 
-    co_sleep(co_current);
+    co_suspend(co_current);
     int res = (int)(intptr_t)co_resumed_value();
     if (res == -ECANCELED || res == -ETIME) return 0;
     return res;
@@ -1060,7 +1076,7 @@ CO_PUBDEF int co_mutex_lock(co_mutex_t *m) {
         m->waiters_head = &w;
     m->waiters_tail = &w;
 
-    co_sleep(self);
+    co_suspend(self);
     return 0;
 }
 
