@@ -42,7 +42,7 @@ static void other_coro(void *arg) {
 
 START_TEST(test_new_state) {
     co_t c;
-    co_init(&c, empty_coro, NULL, 0);
+    co_init(&c, empty_coro, NULL);
     ck_assert_ptr_nonnull(&c);
     ck_assert_int_eq(co_state(&c), CORO_NEW);
     co_destroy(&c);
@@ -54,7 +54,7 @@ START_TEST(test_resume_yield_value) {
     yield_sent = NULL;
 
     co_t c;
-    co_init(&c, yielding_coro, NULL, 0);
+    co_init(&c, yielding_coro, NULL);
     ck_assert_ptr_nonnull(&c);
 
     ck_assert_int_eq(co_resume_v(&c, (void *)(uintptr_t)0x1234), CORO_YIELDED);
@@ -79,7 +79,7 @@ START_TEST(test_sched_stop) {
     other_ran = 0;
 
     co_sched_t s;
-    co_sched_init(&s, 0);
+    co_sched_init(&s);
     ck_assert_ptr_nonnull(&s);
     ck_assert_ptr_nonnull(co_sched_spawn(&s, stopper_coro, &s));
     ck_assert_ptr_nonnull(co_sched_spawn(&s, other_coro, NULL));
@@ -95,7 +95,7 @@ END_TEST
 
 START_TEST(test_sched_run_empty) {
     co_sched_t s;
-    co_sched_init(&s,0);
+    co_sched_init(&s);
     ck_assert_ptr_nonnull(&s);
     co_sched_run(&s);
     co_sched_free(&s);
@@ -103,12 +103,12 @@ START_TEST(test_sched_run_empty) {
 END_TEST
 
 START_TEST(test_sched_init) {
-    ck_assert_int_eq(co_sched_init(NULL, 0), -1);
+    ck_assert_int_eq(co_sched_init(NULL), -1);
 
     ran = 0;
     co_sched_t *s = malloc(sizeof(*s));
     ck_assert_ptr_nonnull(s);
-    ck_assert_int_eq(co_sched_init(s, 0), 0);
+    ck_assert_int_eq(co_sched_init(s), 0);
     ck_assert_ptr_nonnull(co_sched_spawn(s, flag_coro, NULL));
     co_sched_run(s);
     co_sched_free(s);

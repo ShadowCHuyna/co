@@ -19,7 +19,7 @@ void co_2() {
 
 int main(void) {
     co_sched_t sched;
-    co_sched_init(&sched, 0);
+    co_sched_init(&sched);
 
     co_sched_spawn(&sched, (co_fn)co_1, NULL);
     co_sched_spawn(&sched, (co_fn)co_2, NULL);

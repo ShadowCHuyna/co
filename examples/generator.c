@@ -10,7 +10,7 @@ void generator(int* count) {
 
 int main() {
     co_t coro; 
-    co_init(&coro, (co_fn)generator, &(int){5}, 0);
+    co_init(&coro, (co_fn)generator, &(int){5});
     
     while (co_resume(&coro) == CORO_YIELDED) {
         int out = *(int*)co_yielded_value(&coro);

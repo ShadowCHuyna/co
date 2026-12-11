@@ -63,7 +63,7 @@ START_TEST(test_mutex_try_lock_contended) {
     mutex_ctx c = {0};
 
     co_sched_t s;
-    co_sched_init(&s,0);
+    co_sched_init(&s);
     ck_assert_ptr_nonnull(&s);
     ck_assert_ptr_nonnull(co_sched_spawn(&s, co_holder_hold, &c));
     ck_assert_ptr_nonnull(co_sched_spawn(&s, co_try_contended, &c));
@@ -113,7 +113,7 @@ START_TEST(test_mutex_blocks_and_wakes) {
     waiter_arg wa = { .c = &c, .id = 2 };
 
     co_sched_t s;
-    co_sched_init(&s,0);
+    co_sched_init(&s);
     ck_assert_ptr_nonnull(&s);
     ck_assert_ptr_nonnull(co_sched_spawn(&s, co_blocker_holder, &c));
     ck_assert_ptr_nonnull(co_sched_spawn(&s, co_blocker_waiter, &wa));
@@ -152,7 +152,7 @@ START_TEST(test_mutex_fifo_order) {
     };
 
     co_sched_t s;
-    co_sched_init(&s, 0);
+    co_sched_init(&s);
     ck_assert_ptr_nonnull(&s);
     ck_assert_ptr_nonnull(co_sched_spawn(&s, co_fifo_holder, &c));
     for (int i = 0; i < 3; i++)

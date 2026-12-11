@@ -17,11 +17,11 @@
 #ifndef CORO_DEFAULT_STACK
     #define CORO_DEFAULT_STACK (256u * 1024u)
 #endif
-#ifndef CORO_GUARD_PAGE
-    #define CORO_GUARD_PAGE    4096u
+#ifndef CORO_DEFAULT_GUARD_PAGE
+    #define CORO_DEFAULT_GUARD_PAGE    4096u
 #endif
-#ifndef IO_URING_QUEUE_DEPTH
-    #define IO_URING_QUEUE_DEPTH 128
+#ifndef IO_URING_DEFAULT_QUEUE_DEPTH
+    #define IO_URING_DEFAULT_QUEUE_DEPTH 256
 #endif
 
 #ifndef CO_PUBDEF
@@ -106,7 +106,15 @@ typedef struct co_sched {
 
 typedef void (*co_fn)(void *arg);
 
-CO_PUBDEF int co_init(co_t *coro, co_fn fn, void *arg, size_t stack_size);
+struct co_init_opt {
+    size_t stack_size;
+    size_t guard_page;
+};
+
+CO_PUBDEF int co_init_(co_t *coro, co_fn fn, void *arg, struct co_init_opt opt);
+
+#define co_init(coro, fn, arg, ...) \
+    co_init_((coro), (fn), (arg), (struct co_init_opt){.stack_size=CORO_DEFAULT_STACK, .guard_page=CORO_DEFAULT_GUARD_PAGE, __VA_ARGS__})
 
 CO_PUBDEF void co_destroy(co_t *coro);
 
@@ -128,7 +136,16 @@ CO_PUBDEF int co_join_any(co_t **coros, size_t n);
 CO_PUBDEF void co_exit(void);
 
 
-CO_PUBDEF int co_sched_init(co_sched_t *sched, size_t stack_size);
+struct co_sched_init_args {
+    size_t io_uring_queue_depth;
+    size_t stack_size;
+};
+
+CO_PUBDEF int co_sched_init_(co_sched_t *sched, struct co_sched_init_args opt);
+
+#define co_sched_init(sched, ...) \
+    co_sched_init_((sched), (struct co_sched_init_args){.io_uring_queue_depth=IO_URING_DEFAULT_QUEUE_DEPTH, .stack_size=CORO_DEFAULT_STACK, __VA_ARGS__})
+
 CO_PUBDEF void co_sched_free(co_sched_t *sched);
 CO_PUBDEF co_t *co_sched_spawn(co_sched_t *sched, co_fn fn, void *arg);
 CO_PUBDEF void co_sched_run(co_sched_t *sched);
@@ -217,14 +234,15 @@ static void co_free_mem(co_t *coro) {
     if (coro->map) munmap(coro->map, coro->map_size);
 }
 
-CO_PUBDEF int co_init(co_t *coro, co_fn fn, void *arg, size_t stack_size) {
+CO_PUBDEF int co_init_(co_t *coro, co_fn fn, void *arg, struct co_init_opt opt) {
     if (!coro) return -1;
     memset(coro, 0, sizeof(*coro)); 
 
-    if (!stack_size) stack_size = CORO_DEFAULT_STACK;
-    stack_size = (stack_size + 4095) & ~(size_t)4095;
+    if (!opt.stack_size) opt.stack_size = CORO_DEFAULT_STACK;
+    if(!opt.guard_page) opt.guard_page = CORO_DEFAULT_GUARD_PAGE;
+    opt.stack_size = (opt.stack_size + 4095) & ~(size_t)4095;
 
-    size_t map_size = stack_size + CORO_GUARD_PAGE;
+    size_t map_size = opt.stack_size + opt.guard_page;
 
     char *base = mmap(NULL, map_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 
@@ -232,7 +250,7 @@ CO_PUBDEF int co_init(co_t *coro, co_fn fn, void *arg, size_t stack_size) {
         return -1;
     }
 
-    mprotect(base, CORO_GUARD_PAGE, PROT_NONE); /* guard page под стеком */
+    mprotect(base, opt.guard_page, PROT_NONE); /* guard page под стеком */
 
     coro->map = base;
     coro->map_size = map_size;
@@ -243,8 +261,8 @@ CO_PUBDEF int co_init(co_t *coro, co_fn fn, void *arg, size_t stack_size) {
         return -1;
     }
 
-    coro->ctx.uc_stack.ss_sp = base + CORO_GUARD_PAGE;
-    coro->ctx.uc_stack.ss_size = stack_size;
+    coro->ctx.uc_stack.ss_sp = base + opt.guard_page;
+    coro->ctx.uc_stack.ss_size = opt.stack_size;
     coro->ctx.uc_link = NULL; 
     makecontext(&coro->ctx, (void (*)(void))co_trampoline, 3, coro, fn, arg);
     return 0;
@@ -326,7 +344,7 @@ CO_PUBDEF void co_exit(void) {
     swapcontext(&coro->ctx, &coro->parent);
 }
 
-static int setup_uring(io_uring_t* ring);
+static int setup_uring(io_uring_t* ring, size_t io_uring_queue_depth);
 static void co_io_uring_loop(void* arg);
 
 static void qpush(co_sched_t* sched, co_t* coro) {
@@ -387,12 +405,12 @@ static void io_uring_close(io_uring_t *ring) {
     ring->sring_sz = ring->cring_sz = ring->sqes_sz = 0;
 }
 
-CO_PUBDEF int co_sched_init(co_sched_t *sched, size_t stack_size) {
+CO_PUBDEF int co_sched_init_(co_sched_t *sched, struct co_sched_init_args opt) {
     if (!sched) return -1;
     memset(sched, 0, sizeof(*sched));
-    sched->stack_size = stack_size ? stack_size : CORO_DEFAULT_STACK;
-
-    if (setup_uring(&sched->io_uring) != 0) {
+    sched->stack_size = opt.stack_size ? opt.stack_size : CORO_DEFAULT_STACK;
+    if(opt.io_uring_queue_depth==0) opt.io_uring_queue_depth = IO_URING_DEFAULT_QUEUE_DEPTH;
+    if (setup_uring(&sched->io_uring, opt.io_uring_queue_depth) != 0) {
         io_uring_close(&sched->io_uring);
         return -1;
     }
@@ -425,7 +443,7 @@ CO_PUBDEF void co_sched_free(co_sched_t *sched) {
 CO_PUBDEF co_t *co_sched_spawn(co_sched_t *sched, co_fn fn, void *arg) {
     if (!sched) return NULL;
     co_t *coro = calloc(1, sizeof(*coro));
-    int r = co_init(coro, fn, arg, sched->stack_size);
+    int r = co_init(coro, fn, arg, .stack_size=sched->stack_size);
     if (r!=0) return NULL;
     coro->sched=sched;
 
@@ -519,7 +537,7 @@ static int co_submit(struct io_uring_sqe sqe) {
     return ret;
 }
 
-static int setup_uring(io_uring_t* ring) {
+static int setup_uring(io_uring_t* ring, size_t io_uring_queue_depth) {
     struct io_uring_params p;
     void *sq_ptr, *cq_ptr;
 
@@ -527,7 +545,7 @@ static int setup_uring(io_uring_t* ring) {
 
     /* See io_uring_setup(2) for io_uring_params.flags you can set */
     memset(&p, 0, sizeof(p));
-    ring->ring_fd = io_uring_setup(IO_URING_QUEUE_DEPTH, &p);
+    ring->ring_fd = io_uring_setup(io_uring_queue_depth, &p);
     if (ring->ring_fd < 0) {
         perror("io_uring_setup");
         return 1;
