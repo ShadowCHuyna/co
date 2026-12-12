@@ -64,7 +64,7 @@ typedef struct co {
     size_t inflight;
 
     struct co_waiter *waiters;
-    struct co *dead_next;
+    size_t joiners;
 } co_t;
 
 typedef struct co_io_uring {
@@ -101,7 +101,6 @@ typedef struct co_sched {
     size_t io_inflight;
     co_t* io_loop;
     bool stop;
-    co_t* dead;
 } co_sched_t;
 
 typedef void (*co_fn)(void *arg);
@@ -194,8 +193,6 @@ CO_PUBDEF int co_mutex_lock(co_mutex_t *m);
 CO_PUBDEF int co_mutex_unlock(co_mutex_t *m);
 CO_PUBDEF int co_mutex_try_lock(co_mutex_t *m);
 
-#endif
-
 #ifdef CO_IMPLEMENTATION
 
 #include <unistd.h>
@@ -232,7 +229,7 @@ static void co_sched_wake_joiners(co_t *coro);
 static void co_free_mem(co_t *coro) {
     if (coro->sched && coro->sleeping)
         sleeping_remove(coro->sched, coro);
-    if (coro->map) munmap(coro->map, coro->map_size);
+    if (coro->map) { munmap(coro->map, coro->map_size); coro->map = NULL; coro->map_size = 0; }
 }
 
 CO_PUBDEF int co_init_(co_t *coro, co_fn fn, void *arg, struct co_init_opt opt) {
@@ -242,6 +239,7 @@ CO_PUBDEF int co_init_(co_t *coro, co_fn fn, void *arg, struct co_init_opt opt) 
     if (!opt.stack_size) opt.stack_size = CORO_DEFAULT_STACK;
     if(!opt.guard_page) opt.guard_page = CORO_DEFAULT_GUARD_PAGE;
     opt.stack_size = (opt.stack_size + 4095) & ~(size_t)4095;
+    opt.guard_page = (opt.guard_page + 4095) & ~(size_t)4095;
 
     size_t map_size = opt.stack_size + opt.guard_page;
 
@@ -312,6 +310,7 @@ CO_PUBDEF CORO_RESUME_STATUS_t co_resume_v(co_t *coro, void* value) {
     if (swapcontext(&coro->parent, &coro->ctx) == -1) {
         coro->state = CORO_DEAD;
         co_current = bu_current;
+        co_reap(coro);
         return CORO_ERROR;
     }
     co_current = bu_current;
@@ -438,13 +437,8 @@ CO_PUBDEF void co_sched_free(co_sched_t *sched) {
     if (!sched) return;
 
     co_t* coro;
-    while ((coro = qpop(sched))) co_free_mem(coro);
-    while ((coro = sleeping_pop(sched))) co_free_mem(coro);
-    while (sched->dead) {
-        co_t* dead = sched->dead;
-        sched->dead = dead->dead_next;
-        free(dead);
-    }
+    while ((coro = qpop(sched))) { co_free_mem(coro); free(coro); }
+    while ((coro = sleeping_pop(sched))) { co_free_mem(coro); free(coro); }
 
     io_uring_close(&sched->io_uring);
 }
@@ -709,8 +703,13 @@ static void co_reap(co_t *coro) {
         coro->map = NULL;
         coro->map_size = 0;
     }
-    coro->dead_next = coro->sched->dead;
-    coro->sched->dead = coro;
+    if (coro->joiners == 0)
+        free(coro);
+}
+
+static void co_join_consume(co_t *target) {
+    if (--target->joiners == 0 && target->state == CORO_DEAD && target->sched)
+        free(target);
 }
 
 static void co_sched_wake_joiners(co_t *coro) {
@@ -740,17 +739,52 @@ CO_PUBDEF int co_join(co_t *target) {
         .next = target->waiters
     };
     target->waiters = &w;
+    target->joiners++;
 
     co_suspend(co_current);
+    co_join_consume(target);
     return 0;
 }
 
 CO_PUBDEF int co_join_all(co_t **coros, size_t n) {
     if (!co_current || (!coros && n > 0) || !co_current->sched) return -EINVAL;
+    for (size_t i = 0; i < n; i++)
+        if (!coros[i] || coros[i] == co_current) return -EINVAL;
+
+    co_waiter_t *nodes = calloc(n, sizeof(*nodes));
+    if (!nodes) return -ENOMEM;
+
     for (size_t i = 0; i < n; i++) {
-        int rc = co_join(coros[i]);
-        if (rc < 0) return rc;
+        nodes[i].coro = co_current;
+        nodes[i].target = coros[i];
+        nodes[i].done = false;
+        nodes[i].next = NULL;
+        if (coros[i]->state == CORO_DEAD) {
+            nodes[i].done = true;
+            nodes[i].target = NULL;
+            continue;
+        }
+        nodes[i].next = coros[i]->waiters;
+        coros[i]->waiters = &nodes[i];
+        coros[i]->joiners++;
     }
+
+    for (size_t i = 0; i < n; i++)
+        while (!nodes[i].done) co_suspend(co_current);
+
+    for (size_t i = 0; i < n; i++) {
+        if (!nodes[i].target) continue;
+        if (!nodes[i].done) {
+            co_waiter_t **pp = &nodes[i].target->waiters;
+            while (*pp) {
+                if (*pp == &nodes[i]) { *pp = nodes[i].next; break; }
+                pp = &(*pp)->next;
+            }
+        }
+        co_join_consume(nodes[i].target);
+    }
+
+    free(nodes);
     return 0;
 }
 
@@ -770,11 +804,13 @@ CO_PUBDEF int co_join_any(co_t **coros, size_t n) {
         co_t *t = coros[i];
         if (!t || t == co_current || t->state == CORO_DEAD) {
             nodes[i].done = true;
+            nodes[i].target = NULL;
             if (found < 0) found = (int)i;
             continue;
         }
         nodes[i].next = t->waiters;
         t->waiters = &nodes[i];
+        t->joiners++;
     }
 
     if (found < 0) {
@@ -788,15 +824,18 @@ CO_PUBDEF int co_join_any(co_t **coros, size_t n) {
     }
 
     for (size_t i = 0; i < n; i++) {
-        if (nodes[i].done || !nodes[i].target) continue;
-        co_waiter_t **pp = &nodes[i].target->waiters;
-        while (*pp) {
-            if (*pp == &nodes[i]) {
-                *pp = nodes[i].next;
-                break;
+        if (!nodes[i].target) continue;
+        if (!nodes[i].done) {
+            co_waiter_t **pp = &nodes[i].target->waiters;
+            while (*pp) {
+                if (*pp == &nodes[i]) {
+                    *pp = nodes[i].next;
+                    break;
+                }
+                pp = &(*pp)->next;
             }
-            pp = &(*pp)->next;
         }
+        co_join_consume(nodes[i].target);
     }
 
     free(nodes);
@@ -1100,6 +1139,7 @@ CO_PUBDEF int co_mutex_lock(co_mutex_t *m) {
         m->owner = self;
         return 0;
     }
+    if (!self->sched) return -EINVAL;
 
     co_mutex_waiter_t w = { .coro = self, .next = NULL };
     if (m->waiters_tail)
@@ -1143,5 +1183,7 @@ CO_PUBDEF int co_mutex_try_lock(co_mutex_t *m) {
     }
     return -EAGAIN;
 }
+
+#endif
 
 #endif

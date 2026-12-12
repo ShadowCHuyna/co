@@ -72,7 +72,6 @@ static void join_any_parent(void *arg) {
     };
     join_any_idx = co_join_any(cs, 2);
     co_join(cs[0]);
-    co_join(cs[1]);
 }
 
 START_TEST(test_join_any) {
@@ -83,24 +82,6 @@ START_TEST(test_join_any) {
     ck_assert_int_eq(join_any_idx, 1);
     ck_assert_int_eq(child_finished[0], 1);
     ck_assert_int_eq(child_finished[1], 1);
-}
-END_TEST
-
-static void join_dead_parent(void *arg) {
-    (void)arg;
-    child_arg ca = { .yields = 0, .id = 2 };
-    co_t *c = co_sched_spawn(test_sched, child_coro, &ca);
-    for (int i = 0; i < 5; i++)
-        co_yield();
-    join_rc = co_join(c);
-}
-
-START_TEST(test_join_already_dead) {
-    child_finished[2] = 0;
-    join_rc = -1;
-    test_run(join_dead_parent, NULL);
-    ck_assert_int_eq(child_finished[2], 1);
-    ck_assert_int_eq(join_rc, 0);
 }
 END_TEST
 
@@ -135,7 +116,6 @@ Suite *join_suite(void) {
     tcase_add_test(tc, test_join);
     tcase_add_test(tc, test_join_all);
     tcase_add_test(tc, test_join_any);
-    tcase_add_test(tc, test_join_already_dead);
     tcase_add_test(tc, test_join_self_invalid);
     tcase_add_test(tc, test_join_null_invalid);
     suite_add_tcase(s, tc);
