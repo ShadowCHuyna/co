@@ -94,6 +94,7 @@ typedef struct queue {
 
 typedef struct co_sched {
     size_t stack_size;
+    size_t guard_page;
     io_uring_t io_uring;
     queue_t runing;
     queue_t sleeping;
@@ -139,12 +140,18 @@ CO_PUBDEF void co_exit(void);
 struct co_sched_init_args {
     size_t io_uring_queue_depth;
     size_t stack_size;
+    size_t guard_page;
 };
 
 CO_PUBDEF int co_sched_init_(co_sched_t *sched, struct co_sched_init_args opt);
 
 #define co_sched_init(sched, ...) \
-    co_sched_init_((sched), (struct co_sched_init_args){.io_uring_queue_depth=IO_URING_DEFAULT_QUEUE_DEPTH, .stack_size=CORO_DEFAULT_STACK, __VA_ARGS__})
+    co_sched_init_((sched), \
+    (struct co_sched_init_args){ \
+        .io_uring_queue_depth=IO_URING_DEFAULT_QUEUE_DEPTH, \
+        .stack_size=CORO_DEFAULT_STACK, \
+        .guard_page=CORO_DEFAULT_GUARD_PAGE, \
+        __VA_ARGS__})
 
 CO_PUBDEF void co_sched_free(co_sched_t *sched);
 CO_PUBDEF co_t *co_sched_spawn(co_sched_t *sched, co_fn fn, void *arg);
@@ -409,6 +416,7 @@ CO_PUBDEF int co_sched_init_(co_sched_t *sched, struct co_sched_init_args opt) {
     if (!sched) return -1;
     memset(sched, 0, sizeof(*sched));
     sched->stack_size = opt.stack_size ? opt.stack_size : CORO_DEFAULT_STACK;
+    sched->guard_page = opt.guard_page ? opt.guard_page : CORO_DEFAULT_GUARD_PAGE;
     if(opt.io_uring_queue_depth==0) opt.io_uring_queue_depth = IO_URING_DEFAULT_QUEUE_DEPTH;
     if (setup_uring(&sched->io_uring, opt.io_uring_queue_depth) != 0) {
         io_uring_close(&sched->io_uring);
@@ -443,7 +451,7 @@ CO_PUBDEF void co_sched_free(co_sched_t *sched) {
 CO_PUBDEF co_t *co_sched_spawn(co_sched_t *sched, co_fn fn, void *arg) {
     if (!sched) return NULL;
     co_t *coro = calloc(1, sizeof(*coro));
-    int r = co_init(coro, fn, arg, .stack_size=sched->stack_size);
+    int r = co_init(coro, fn, arg, .stack_size=sched->stack_size, .guard_page=sched->guard_page);
     if (r!=0) return NULL;
     coro->sched=sched;
 
